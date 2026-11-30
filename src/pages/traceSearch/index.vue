@@ -16,8 +16,6 @@
 		getTraceList
 	} from "@/api/trace"
 
-	const relationArry = ['壳体条码', '中间条码', '临时条码', '客供条码']
-
 	const initForm = () => {
 		return {
 			lineId: "",
@@ -117,7 +115,7 @@
 							</view>
 						</view>
 						<view v-if="item.isFile == 1 && item.ldTraceList.length>0" style="text-align: left;">
-							<span>{{relationArry[item.ldTraceList[0].relation1 - 1]}}：</span>
+							<span>条码：</span>
 							<span>{{item.ldTraceList[0].barcode1}}</span>
 							<span> ({{item.ldTraceList[0].createTime}})</span>
 							<span> - {{item.ldTraceList[0].createName}}</span>

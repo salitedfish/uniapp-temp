@@ -184,7 +184,7 @@ import mqtt from "mqtt/dist/mqtt.js"
 import { getEquipmentByLineDetailId, getCheckItemListApi, getTraceFilesListApi, productJobSubmit, codeCheckInfoApi, getTraceLineDetail, getTraceRealNum } from "@/api/trace"
 import { getWorkPlan } from "@/api/workPlan"
 import { getProductByCode } from "@/api/product"
-import { P, PK, BarcodeNames, ResultMap } from "./enum"
+import { P, PK, ResultMap } from "./enum"
 import { setCustomModal } from "@/store/customModal"
 
 const props = defineProps<{
@@ -211,16 +211,12 @@ const oriForm = () => ({
   thisNum: 1,
   checked: "",
   barcode1: "",
-  barcodeName1: "",
   barcode2: "",
-  barcodeName2: "",
   barcode3: "",
   barcode4: "",
   barcode5: "",
   barcode6: "",
   scanCode: 0,
-  relation1: "",
-  relation2: "",
   unbind: 0,
   images: [] as UploadMedia[],
   fileUrl: "",
@@ -306,8 +302,6 @@ onMounted(async () => {
     form.value.procedureKindCode = d.procedureKindCode
     form.value.submitType = String(d.submitType || "1")
     form.value.statistics = d.statistics
-    form.value.barcodeName1 = BarcodeNames[d.relation1] || ""
-    form.value.barcodeName2 = BarcodeNames[d.relation2] || ""
     form.value.unbind = d.unbind
     form.value.scanCode = d.scanCode
     form.value.codeRules = d.codeRules ? JSON.parse(d.codeRules) : []
