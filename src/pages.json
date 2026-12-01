@@ -164,17 +164,6 @@
 			"needLogin": true
 		},
 		{
-			"name": "ProductJobPrinter",
-			"path": "pages/productJobPrinter/index",
-			"style": {
-				"navigationStyle": "custom",
-				"backgroundColor": "#f8f8f8",
-				"navigationBarTitleText": "报工打印"
-			},
-			"type": "nav",
-			"needLogin": true
-		},
-		{
 			"name": "TraceSearch",
 			"path": "pages/traceSearch/index",
 			"style": {

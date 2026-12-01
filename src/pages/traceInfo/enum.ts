@@ -1,6 +1,5 @@
 export enum P {
 	"条码自配" = "DZ014",
-	"打包" = "DZ015",
 }
 
 export enum PK {

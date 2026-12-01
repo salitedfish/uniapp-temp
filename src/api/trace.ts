@@ -135,22 +135,6 @@ export const getProductJobHistory = async (data : Paging & Obj) => {
 	})
 }
 
-// 获取报工详情
-export const getProductJobDetail = async (data : Obj) => {
-	return await uRequest.post<Return<Obj>>({
-		url: "trace/findDetail",
-		data
-	})
-}
-
-// 报工打印 
-export const printProductJob = async (data : Obj) => {
-	return await uRequest.post<Return<Obj>>({
-		url: "tracePrint/print",
-		data
-	})
-}
-
 // 码规则、重码、上到工序及返工校验
 export const codeCheckInfoApi = async (data : Obj) => {
 	return await uRequest.post<Return<Obj>>({
@@ -159,14 +143,6 @@ export const codeCheckInfoApi = async (data : Obj) => {
 		header: {
 			"Content-Type": "application/json",
 		}
-	})
-}
-
-// 获取包装码装箱数量
-export const getPackageNumApi = async (data : Obj) => {
-	return await uRequest.post<Return<number>>({
-		url: "trace/findPackageNum",
-		data
 	})
 }
 

@@ -207,7 +207,6 @@ const oriForm = () => ({
   cusProductCode: "",
   planNum: null as Num,
   realNum: null as Num,
-  packageNum: null as Num,
   thisNum: 1,
   checked: "",
   barcode1: "",
@@ -221,10 +220,8 @@ const oriForm = () => ({
   images: [] as UploadMedia[],
   fileUrl: "",
   fileName: "",
-  toolingCode: "",
   remark: "",
   equipmentCode: "",
-  equipmentMac: "",
   equipmentName: "",
   equipmentContent: "",
   equipmentCode1: "",
@@ -643,7 +640,6 @@ const resetBarCode1A2 = () => {
   form.value.barcode1 = ""
   form.value.barcode2 = ""
   form.value.thisNum = 1
-  form.value.packageNum = 0
   getCodeRules(true)
   form.value.equipmentContent = ""
   form.value.result = "1"
@@ -784,7 +780,6 @@ const submit = useThrottle(async () => {
     await refreshAfterSubmit()
     form.value.thisNum = 1
     form.value.remark = ""
-    form.value.toolingCode = ""
     form.value.images = []
     form.value.submitType = "1"
     failureModSelected.value = []

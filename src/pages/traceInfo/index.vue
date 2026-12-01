@@ -6,10 +6,6 @@
 			v-if="templateType === P.条码自配"
 			:lineDetailData="lineDetailData" :lineDetailId="lineDetailId" :procedureName="procedureName" :planCode="planCode" :noPlan="noPlan"
 		/>
-		<templateP015
-			v-else-if="templateType === P.打包"
-			:lineDetailData="lineDetailData" :lineDetailId="lineDetailId" :procedureName="procedureName" :planCode="planCode" :noPlan="noPlan"
-		/>
 
 	</view>
 </template>
@@ -19,7 +15,6 @@ import { ref, onMounted } from "vue"
 import { getLineDetail } from "@/api/trace"
 import { P, PK } from "./enum"
 import templateP014 from "./templateP014.vue"
-import templateP015 from "./templateP015.vue"
 
 const props = defineProps<{
 	lineDetailId?: string
@@ -49,7 +44,6 @@ onMounted(async () => {
 		if (pk === PK.定制流程) {
 			const map: Record<string, P> = {
 				DZ014: P.条码自配,
-				DZ015: P.打包,
 			}
 			templateType.value = map[pc] || null
 		}
