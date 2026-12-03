@@ -28,12 +28,12 @@ export class Printer {
 	public print(commands : string[], printerParams ?: PrinterParams) {
 		this.printAsync(commands, printerParams)
 	}
-	// 调用打印并等待完成（参数校验/打印失败均已在内部 toast，不向外抛错）
+	// 调用打印并等待完成（参数校验/打印失败均已在内部 toast，不向外抛错）；返回是否全部写入成功
 	public async printAsync(commands : string[], printerParams ?: PrinterParams) {
 		if (printerParams) {
 			this.setPrinterParams(printerParams)
 		}
-		await this.writeBLECharacteristicValue(commands)
+		return await this.writeBLECharacteristicValue(commands)
 	}
 	// 参数判断
 	private writeBLECharacteristicValue = async (commands : string[]) => {
@@ -42,37 +42,37 @@ export class Printer {
 				icon: "none",
 				title: "请选择设备",
 			})
-			return
+			return false
 		}
 		if (!this.printerParams.serviceId) {
 			uni.showToast({
 				icon: "none",
 				title: "请选择设备服务",
 			})
-			return
+			return false
 		}
 		if (!this.printerParams.characteristicId) {
 			uni.showToast({
 				icon: "none",
 				title: "请选择特征值",
 			})
-			return
+			return false
 		}
 		if (!this.printerParams.characteristic.properties.write) {
 			uni.showToast({
 				icon: "none",
 				title: "当前特征值不支持打印功能",
 			})
-			return
+			return false
 		}
 		uni.showLoading({
 			mask: true,
 			title: "打印中",
 		})
 		// 开始打印数据
-		await this.startPrintData(commands)
+		return await this.startPrintData(commands)
 	}
-	// 开始打印数据
+	// 开始打印数据；返回是否全部指令写入成功
 	private async startPrintData(commands : string[]) {
 		try {
 			// 循环打印每一句指令
@@ -84,11 +84,13 @@ export class Printer {
 				icon: "none",
 				title: "打印完成",
 			})
+			return true
 		} catch (err) {
 			uni.showToast({
 				icon: "none",
 				title: `打印失败:${err}`,
 			})
+			return false
 		} finally {
 			uni.hideLoading()
 		}

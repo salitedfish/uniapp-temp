@@ -3,9 +3,9 @@
 	import CustomNavBar from "@/components/CustomNavBar.vue"
 	import UpInputScan from "@/components/UpInputScan.vue"
 	import { routes } from "@/store/route"
-	import { generateBoxCodeApi, todayBoxCodesApi } from "@/api/boxCode"
+	import { batchGenerateBoxCodesApi, markBoxCodesPrintedApi, todayBoxCodesApi } from "@/api/boxCode"
 	import type { BoxCodeRecord } from "@/api/boxCode"
-	import { printBoxQr } from "./util"
+	import { printBoxQrs } from "./util"
 
 	// 同一个条码扫第二次时，从缓存里带出上次的数量
 	const QTY_CACHE_KEY = "boxCodeQtyCache"
@@ -13,12 +13,17 @@
 	const barcode = ref("")
 	const qtyShow = ref(false)
 	const qty = ref("")
+	// 打码数量：一次生成几张箱码，每次扫码默认 1
+	const printCount = ref("1")
 	const currentBarcode = ref("")
-	const qrValue = ref("")
+	// 本次已生成、待确认打码的箱码
+	const pendingCodes = ref<string[]>([])
 	const printing = ref(false)
 	const generating = ref(false)
 	const historyList = ref<BoxCodeRecord[]>([])
 	const historyLoading = ref(false)
+	// 打码记录行内打印状态，按记录 id 独立控制
+	const rowPrinting = ref<Record<string, boolean>>({})
 
 	// 当天本人生成的箱码，进页面时查一次，生成成功后重查
 	const loadHistory = async () => {
@@ -40,12 +45,6 @@
 		return value.length >= 19 ? value.slice(11, 19) : value
 	}
 
-	// 历史记录兼容老数据：partNo 为空时从码值第一段取
-	const partNoOf = (code : string) => {
-		const parts = (code || "").split(",")
-		return parts[0] || "-"
-	}
-
 	// 箱码第二段是数量
 	const qtyOf = (code : string) => {
 		const parts = (code || "").split(",")
@@ -64,10 +63,11 @@
 		barcode.value = value
 		const cache = uni.getStorageSync(QTY_CACHE_KEY) || {}
 		qty.value = cache[value] ? String(cache[value]) : ""
+		printCount.value = "1"
 		qtyShow.value = true
 	}
 
-	// 确定数量：流水号由后端发，成功后写数量缓存并展示码值
+	// 确定数量：按打码数量一次发多个流水号，成功后展示全部待打码的码
 	const confirmQty = async () => {
 		const num = Number(qty.value)
 		if (!qty.value || !Number.isInteger(num) || num <= 0) {
@@ -77,16 +77,32 @@
 			})
 			return
 		}
+		const count = Number(printCount.value)
+		if (!printCount.value || !Number.isInteger(count) || count <= 0) {
+			uni.showToast({
+				icon: "none",
+				title: "请输入正确的打码数量"
+			})
+			return
+		}
+		if (count > 100) {
+			uni.showToast({
+				icon: "none",
+				title: "打码数量不能超过100"
+			})
+			return
+		}
 		try {
 			generating.value = true
-			const res = await generateBoxCodeApi({
+			const res = await batchGenerateBoxCodesApi({
 				barcode: currentBarcode.value,
-				quantity: num
+				quantity: num,
+				printCount: count
 			})
 			const cache = uni.getStorageSync(QTY_CACHE_KEY) || {}
 			cache[currentBarcode.value] = num
 			uni.setStorageSync(QTY_CACHE_KEY, cache)
-			qrValue.value = res.data
+			pendingCodes.value = res.data || []
 			qtyShow.value = false
 			barcode.value = ""
 			await loadHistory()
@@ -103,11 +119,30 @@
 		if (!generating.value) qtyShow.value = false
 	}
 
-	const print = async () => {
-		if (!qrValue.value || printing.value) return
+	// 打印成功后同步「已打印」状态：后端落库，本地记录直接改，不整页重查
+	const markPrinted = async (codes : string[]) => {
+		try {
+			await markBoxCodesPrintedApi(codes)
+			const codeSet = new Set(codes)
+			historyList.value.forEach(item => {
+				if (codeSet.has(item.boxCode)) item.printed = 1
+			})
+		} catch (err) {
+			// 状态同步失败不影响打印结果，接口异常已由请求封装统一弹窗
+			console.log(err)
+		}
+	}
+
+	// 确认打码：按顺序打出页面上展示的全部码，打印指令发出后清空
+	const printAll = async () => {
+		if (!pendingCodes.value.length || printing.value) return
 		try {
 			printing.value = true
-			await printBoxQr(qrValue.value)
+			const ok = await printBoxQrs(pendingCodes.value)
+			if (ok) {
+				await markPrinted(pendingCodes.value)
+				pendingCodes.value = []
+			}
 		} catch (err) {
 			console.log(err)
 			uni.showToast({
@@ -116,6 +151,24 @@
 			})
 		} finally {
 			printing.value = false
+		}
+	}
+
+	// 打码记录行内打印：只打这一条
+	const printRecord = async (item : BoxCodeRecord) => {
+		if (rowPrinting.value[item.id]) return
+		try {
+			rowPrinting.value[item.id] = true
+			const ok = await printBoxQrs([item.boxCode])
+			if (ok) await markPrinted([item.boxCode])
+		} catch (err) {
+			console.log(err)
+			uni.showToast({
+				icon: "none",
+				title: "打印失败"
+			})
+		} finally {
+			rowPrinting.value[item.id] = false
 		}
 	}
 </script>
@@ -167,21 +220,26 @@
 			<view class="scan-tip">支持扫码枪和摄像头；同一根条码再次扫描会自动带出上次数量</view>
 		</view>
 
-		<!-- 生成结果 -->
-		<view v-if="qrValue" class="result-card">
+		<!-- 生成结果：本次待打码的全部箱码 -->
+		<view v-if="pendingCodes.length" class="result-card">
 			<view class="result-head">
 				<view class="result-icon">✓</view>
 				<view class="result-head-text">
-					<text class="result-title">箱码生成成功</text>
-					<text class="result-sub">请打印并粘贴到箱体</text>
+					<text class="result-title">已生成 {{ pendingCodes.length }} 张箱码</text>
+					<text class="result-sub">确认后一次打出全部，打印后自动清空</text>
 				</view>
 			</view>
-			<view class="qr-frame">
-				<w-qrcode :options="{ code: qrValue, size: 220 }"></w-qrcode>
+			<view class="code-list">
+				<view v-for="(code, codeIndex) in pendingCodes" :key="codeIndex" class="code-item">
+					<text class="code-index">{{ codeIndex + 1 }}</text>
+					<view class="qr-frame code-qr">
+						<w-qrcode :options="{ code, size: 140 }"></w-qrcode>
+					</view>
+					<text class="code-value">{{ code }}</text>
+				</view>
 			</view>
-			<view class="qr-value">{{ qrValue }}</view>
-			<up-button type="primary" text="打印箱码" class="print-btn" shape="circle" :loading="printing"
-				:disabled="printing" @click="print"></up-button>
+			<up-button type="primary" text="确认打码" class="print-btn" shape="circle" :loading="printing"
+				:disabled="printing" @click="printAll"></up-button>
 		</view>
 
 		<!-- 当天记录 -->
@@ -198,15 +256,23 @@
 					<text class="history-index">{{ index + 1 }}</text>
 					<view class="history-main">
 						<view class="history-top">
-							<text class="history-part">{{ item.partNo || partNoOf(item.boxCode) }}</text>
+							<text class="history-code">{{ item.boxCode }}</text>
 							<text class="history-qty">数量：{{ qtyOf(item.boxCode) }}</text>
 						</view>
-						<text class="history-code">{{ item.boxCode }}</text>
 						<view class="history-bottom">
 							<text class="history-time">{{ formatTime(item.createTime) }}</text>
-							<text class="bind-tag" :class="item.palletCode ? 'tag-bound' : 'tag-unbound'">
-								{{ item.palletCode ? "已绑 " + item.palletCode : "未绑定" }}
-							</text>
+							<view class="history-actions">
+								<text class="print-tag" :class="item.printed == 1 ? 'tag-printed' : 'tag-unprinted'">
+									{{ item.printed == 1 ? "已打印" : "未打印" }}
+								</text>
+								<text class="bind-tag" :class="item.palletCode ? 'tag-bound' : 'tag-unbound'">
+									{{ item.palletCode ? "已绑 " + item.palletCode : "未绑定" }}
+								</text>
+								<up-button type="primary" text="打印" size="mini" shape="circle" plain
+									:customStyle="{ width: '120rpx', marginLeft: '16rpx' }"
+									:loading="!!rowPrinting[item.id]" :disabled="!!rowPrinting[item.id]"
+									@click="printRecord(item)"></up-button>
+							</view>
 						</view>
 					</view>
 				</view>
@@ -227,7 +293,13 @@
 				</view>
 				<view class="qty-barcode">{{ currentBarcode }}</view>
 				<view class="qty-input-wrap">
+					<text class="qty-label">数量</text>
 					<up-input v-model="qty" type="number" placeholder="请输入数量" clearable class="input-item" focus
+						border="surround" :disabled="generating"></up-input>
+				</view>
+				<view class="qty-input-wrap">
+					<text class="qty-label">打码数量</text>
+					<up-input v-model="printCount" type="number" placeholder="默认 1" clearable class="input-item"
 						border="surround" :disabled="generating"></up-input>
 				</view>
 				<view class="qty-btns">
@@ -448,15 +520,50 @@
 		background-color: #ffffff;
 	}
 
-	.qr-value {
-		margin-top: 18rpx;
-		padding: 16rpx 18rpx;
-		border-radius: 12rpx;
-		background-color: #f7f8fa;
+	.code-list {
+		margin-top: 8rpx;
+	}
+
+	.code-item {
+		display: flex;
+		align-items: center;
+		padding: 16rpx 0;
+		border-top: 1rpx solid #f2f3f5;
+	}
+
+	.code-item:first-child {
+		border-top: none;
+		padding-top: 20rpx;
+	}
+
+	.code-index {
+		flex-shrink: 0;
+		width: 40rpx;
+		height: 40rpx;
+		line-height: 40rpx;
+		margin-right: 16rpx;
+		text-align: center;
+		border-radius: 50%;
+		background-color: #f4f7ff;
+		color: #2979ff;
+		font-size: 22rpx;
+		font-weight: bold;
+	}
+
+	.code-qr {
+		flex-shrink: 0;
+		margin-top: 0;
+		padding: 8rpx;
+	}
+
+	.code-value {
+		flex: 1;
+		min-width: 0;
+		margin-left: 18rpx;
 		color: #303133;
 		font-size: 24rpx;
-		line-height: 1.5;
-		text-align: center;
+		font-weight: bold;
+		line-height: 1.4;
 		word-break: break-all;
 	}
 
@@ -519,17 +626,6 @@
 		justify-content: space-between;
 	}
 
-	.history-part {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		color: #303133;
-		font-size: 28rpx;
-		font-weight: bold;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-	}
-
 	.history-qty {
 		flex-shrink: 0;
 		margin-left: 16rpx;
@@ -538,11 +634,13 @@
 		font-weight: bold;
 	}
 
+	/* 码值是这一行的主体，加粗放大 */
 	.history-code {
-		display: block;
-		margin-top: 6rpx;
-		color: #909399;
-		font-size: 22rpx;
+		flex: 1;
+		min-width: 0;
+		color: #303133;
+		font-size: 28rpx;
+		font-weight: bold;
 		line-height: 1.4;
 		word-break: break-all;
 	}
@@ -554,16 +652,36 @@
 		margin-top: 8rpx;
 	}
 
+	.history-actions {
+		display: flex;
+		align-items: center;
+	}
+
 	.history-time {
 		color: #c0c4cc;
 		font-size: 22rpx;
 	}
 
+	.print-tag,
 	.bind-tag {
 		flex-shrink: 0;
 		padding: 2rpx 12rpx;
 		border-radius: 18rpx;
 		font-size: 20rpx;
+	}
+
+	.print-tag {
+		margin-right: 10rpx;
+	}
+
+	.tag-printed {
+		background-color: #ecf5ff;
+		color: #2979ff;
+	}
+
+	.tag-unprinted {
+		background-color: #f4f4f5;
+		color: #909399;
 	}
 
 	.tag-bound {
@@ -645,6 +763,13 @@
 
 	.qty-input-wrap {
 		margin-top: 20rpx;
+	}
+
+	.qty-label {
+		display: block;
+		margin-bottom: 10rpx;
+		color: #606266;
+		font-size: 24rpx;
 	}
 
 	.qty-btns {

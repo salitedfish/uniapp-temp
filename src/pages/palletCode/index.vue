@@ -4,7 +4,8 @@
 	import UpInputScan from "@/components/UpInputScan.vue"
 	import PrinterPicker from "@/components/PrinterPicker.vue"
 	import { routes } from "@/store/route"
-	import { findBoxBindingsApi, generatePalletCodeApi, printPalletCodeApi } from "@/api/palletCode"
+	import { findBoxBindingsApi, generatePalletCodeApi, markPalletCodesPrintedApi, printPalletCodeApi, todayPalletCodesApi } from "@/api/palletCode"
+	import type { PalletCodeRecord } from "@/api/palletCode"
 
 	// 单次最多绑定箱码数，与后端一致
 	const MAX_BOX_COUNT = 200
@@ -22,6 +23,44 @@
 	const boundCount = ref(0)
 	// 装箱清单打印结果：null 未打印 / true 完成 / false 失败
 	const printOk = ref < boolean | null > (null)
+	const historyList = ref<PalletCodeRecord[]>([])
+	const historyLoading = ref(false)
+	// 记录行内重新打印状态，按记录 id 独立控制
+	const rowPrinting = ref<Record<string, boolean>>({})
+
+	// 当天本人生成的托码，进页面时查一次，生成成功后重查
+	const loadHistory = async () => {
+		try {
+			historyLoading.value = true
+			const res = await todayPalletCodesApi()
+			historyList.value = res.data || []
+		} catch (err) {
+			// 接口异常已由请求封装统一弹窗
+			console.log(err)
+		} finally {
+			historyLoading.value = false
+		}
+	}
+
+	// 当天记录只展示时分秒，日期在标题里已限定
+	const formatTime = (value : string) => {
+		if (!value) return ""
+		return value.length >= 19 ? value.slice(11, 19) : value
+	}
+
+	// 打印成功后同步「已打印」状态：后端落库，本地记录直接改，不整页重查
+	const markPrinted = async (codes : string[]) => {
+		try {
+			await markPalletCodesPrintedApi(codes)
+			const codeSet = new Set(codes)
+			historyList.value.forEach(item => {
+				if (codeSet.has(item.palletCode)) item.printed = 1
+			})
+		} catch (err) {
+			// 状态同步失败不影响打印结果，接口异常已由请求封装统一弹窗
+			console.log(err)
+		}
+	}
 
 	// 已扫描（非空）的箱码数，底部按钮上直接显示
 	const filledCount = computed(() => rows.value.filter(row => (row.code || "").trim()).length)
@@ -35,6 +74,7 @@
 			printerSelected.value = [cached]
 			printerName.value = cached
 		}
+		loadHistory()
 	})
 	const printerSelect = (arr : string[]) => {
 		if (arr && arr.length > 0) {
@@ -189,6 +229,8 @@
 			boundCount.value = codes.length
 			rows.value = []
 			focusIndex.value = -1
+			// 生成本身已成功，记录先刷新出来；打印成败只改打印状态
+			await loadHistory()
 			// 生成成功后自动打印装箱清单；打印失败不影响已生成的托码
 			try {
 				await printPalletCodeApi({
@@ -196,6 +238,7 @@
 					printerName: printerName.value
 				})
 				printOk.value = true
+				await markPrinted([res.data])
 				uni.showToast({
 					icon: "none",
 					title: "托码已生成，打印完成"
@@ -210,6 +253,35 @@
 			console.log(err)
 		} finally {
 			generating.value = false
+		}
+	}
+
+	// 记录行内重新打印：只打这一条，成功后同步已打印状态
+	const reprintRecord = async (item : PalletCodeRecord) => {
+		if (rowPrinting.value[item.id]) return
+		if (!printerName.value) {
+			uni.showToast({
+				icon: "none",
+				title: "请选择打印机"
+			})
+			return
+		}
+		try {
+			rowPrinting.value[item.id] = true
+			await printPalletCodeApi({
+				palletCode: item.palletCode,
+				printerName: printerName.value
+			})
+			await markPrinted([item.palletCode])
+			uni.showToast({
+				icon: "none",
+				title: "打印完成"
+			})
+		} catch (err) {
+			// 打印异常已由请求封装统一弹窗
+			console.log(err)
+		} finally {
+			rowPrinting.value[item.id] = false
 		}
 	}
 </script>
@@ -311,6 +383,45 @@
 				</text>
 			</view>
 			<view class="result-tip">该托码各箱码已绑定，不能再次组托</view>
+		</view>
+
+		<!-- 当天记录 -->
+		<view class="card history-card">
+			<view class="card-head">
+				<view class="head-left">
+					<text class="card-title">今日生成记录</text>
+					<text class="count-badge">{{ historyList.length }}</text>
+				</view>
+				<text class="card-sub">{{ historyLoading ? "加载中..." : "仅显示本人" }}</text>
+			</view>
+			<view v-if="historyList.length" class="history-list">
+				<view v-for="(item, index) in historyList" :key="item.id" class="history-item">
+					<text class="history-index">{{ index + 1 }}</text>
+					<view class="history-main">
+						<view class="history-top">
+							<text class="history-code">{{ item.palletCode }}</text>
+							<text class="history-qty">数量：{{ item.boxCount }}</text>
+						</view>
+						<view class="history-bottom">
+							<text class="history-time">{{ formatTime(item.createTime) }}</text>
+							<view class="history-actions">
+								<text class="print-tag" :class="item.printed == 1 ? 'tag-printed' : 'tag-unprinted'">
+									{{ item.printed == 1 ? "已打印" : "未打印" }}
+								</text>
+								<up-button type="primary" text="重新打印" size="mini" shape="circle" plain
+									:customStyle="{ width: '160rpx', marginLeft: '16rpx' }"
+									:loading="!!rowPrinting[item.id]" :disabled="!!rowPrinting[item.id]"
+									@click="reprintRecord(item)"></up-button>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+			<view v-else class="history-empty">
+				<view class="empty-icon">托</view>
+				<text class="empty-title">{{ historyLoading ? "正在加载..." : "今天还没有生成记录" }}</text>
+				<text class="empty-sub">扫描箱码生成第一张托码</text>
+			</view>
 		</view>
 
 		<!-- 固定在页面底部 -->
@@ -692,6 +803,107 @@
 		border-top: 1rpx solid #f2f3f5;
 		color: #c0c4cc;
 		font-size: 22rpx;
+	}
+
+	/* 今日生成记录 */
+	.history-list {
+		margin-top: 4rpx;
+	}
+
+	.history-item {
+		display: flex;
+		align-items: flex-start;
+		padding: 20rpx 0;
+		border-top: 1rpx solid #f2f3f5;
+	}
+
+	.history-item:first-child {
+		border-top: none;
+	}
+
+	.history-index {
+		flex-shrink: 0;
+		width: 40rpx;
+		height: 40rpx;
+		line-height: 40rpx;
+		margin-right: 16rpx;
+		text-align: center;
+		border-radius: 50%;
+		background-color: #f4f7ff;
+		color: #2979ff;
+		font-size: 22rpx;
+		font-weight: bold;
+	}
+
+	.history-main {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.history-top {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+	}
+
+	/* 托码值是这一行的主体，加粗放大 */
+	.history-code {
+		flex: 1;
+		min-width: 0;
+		color: #303133;
+		font-size: 28rpx;
+		font-weight: bold;
+		line-height: 1.4;
+		word-break: break-all;
+	}
+
+	.history-qty {
+		flex-shrink: 0;
+		margin-left: 16rpx;
+		color: #2979ff;
+		font-size: 26rpx;
+		font-weight: bold;
+	}
+
+	.history-bottom {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: 8rpx;
+	}
+
+	.history-actions {
+		display: flex;
+		align-items: center;
+	}
+
+	.history-time {
+		color: #c0c4cc;
+		font-size: 22rpx;
+	}
+
+	.print-tag {
+		flex-shrink: 0;
+		padding: 2rpx 12rpx;
+		border-radius: 18rpx;
+		font-size: 20rpx;
+	}
+
+	.tag-printed {
+		background-color: #ecf5ff;
+		color: #2979ff;
+	}
+
+	.tag-unprinted {
+		background-color: #f4f4f5;
+		color: #909399;
+	}
+
+	.history-empty {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		padding: 40rpx 0 30rpx;
 	}
 
 	/* 底部固定栏 */

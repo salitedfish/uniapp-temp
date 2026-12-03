@@ -31,9 +31,35 @@ export const buildBoxQrTspl = (value : string) => {
 		`PRINT 1\n `
 }
 
-// 调蓝牙打印机打出箱码
-export const printBoxQr = async (value : string) => {
+// 蓝牙打印机是否已就绪（未连接时直接提示，避免误清掉页面上的码）
+const printerReady = () => {
+	const characteristic = blueToothStore.characteristic
+	return Boolean(
+		blueToothStore.deviceId &&
+		blueToothStore.serviceId &&
+		blueToothStore.characteristicId &&
+		characteristic &&
+		characteristic.properties &&
+		characteristic.properties.write
+	)
+}
+
+// 调蓝牙打印机按顺序打出多张箱码；返回是否真的发出了打印指令
+export const printBoxQrs = async (values : string[]) => {
+	if (!values.length) return false
+	if (!printerReady()) {
+		uni.showToast({
+			icon: "none",
+			title: "请先连接蓝牙打印机"
+		})
+		return false
+	}
 	const printer = new Printer()
 	printer.setPrinterParams(blueToothStore)
-	await printer.printAsync([buildBoxQrTspl(value)])
+	return await printer.printAsync(values.map(buildBoxQrTspl))
+}
+
+// 单张箱码打印
+export const printBoxQr = async (value : string) => {
+	return await printBoxQrs([value])
 }

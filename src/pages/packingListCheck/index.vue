@@ -5,6 +5,7 @@
 	import { routes } from "@/store/route"
 	import {
 		previewPackingListCheckApi,
+		savePackingListCheckApi,
 		submitPackingListCheckApi
 	} from "@/api/packingListCheck"
 	import type {
@@ -50,8 +51,8 @@
 	// 当前装箱单自己已校验过的码（允许继续使用，扫码时提示）
 	const alreadyCheckedCodes = ref<string[]>([])
 	const submitting = ref(false)
-	// 已提交后锁定本次校验，只能重新开始
-	const submitted = ref(false)
+	// 保存（暂存）中
+	const saving = ref(false)
 	// 已扫码列表默认展开，码多时可收起
 	const codesOpen = ref(true)
 	// 只看差异（缺件 / 多件 / 装箱单外）
@@ -104,10 +105,25 @@
 		try {
 			const res = await previewPackingListCheckApi({ toNo, codes: [] })
 			applyPreview(res.data)
-			submitted.value = false
 			diffOnly.value = false
 			codesOpen.value = true
 			toNoInput.value = ""
+			// 最近一次保存记录里的码自动带出，恢复上次的扫码现场
+			const saved = (res.data.savedCodes || []).filter(item => !!item)
+			if (saved.length) {
+				scanCodes.value = saved
+				const ok = await refreshPreview()
+				if (ok) {
+					uni.showToast({
+						icon: "none",
+						title: `已带出上次保存的 ${saved.length} 个码`
+					})
+				} else {
+					// 保存的码已不可用（如已被其他装箱单校验），退回空扫码现场
+					scanCodes.value = []
+					await refreshPreview()
+				}
+			}
 		} catch (err) {
 			// 接口异常已由请求封装统一弹窗
 			console.log(err)
@@ -239,7 +255,6 @@
 			await loadPackingList(value)
 			return
 		}
-		if (submitted.value) return
 		const beforeState = snapshotPreview()
 		const before = snapshotAnomalies()
 		scanCodes.value.push(value)
@@ -265,14 +280,27 @@
 
 	// 删除某个已扫码（提交前）
 	const removeCode = async (index : number) => {
-		if (submitted.value) return
 		scanCodes.value.splice(index, 1)
 		await refreshPreview()
 	}
 
-	// 提交校验：后端重算一遍并落库
-	const submit = async () => {
-		if (submitting.value || !record.value) return
+	// 二次确认
+	const confirmAction = (title : string, content : string, confirmText : string) => {
+		return new Promise<boolean>((resolve) => {
+			uni.showModal({
+				title,
+				content,
+				confirmText,
+				cancelText: "取消",
+				success: (res) => resolve(!!res.confirm),
+				fail: () => resolve(false)
+			})
+		})
+	}
+
+	// 保存（暂存）：落一条「保存」记录，不进入审核
+	const saveDraft = async () => {
+		if (saving.value || submitting.value || !record.value) return
 		if (!scanCodes.value.length) {
 			uni.showToast({
 				icon: "none",
@@ -280,6 +308,48 @@
 			})
 			return
 		}
+		const confirmed = await confirmAction(
+			"确认保存",
+			"保存后不会进入审核，下次扫描该装箱单可继续扫码。是否确认保存？",
+			"确认保存"
+		)
+		if (!confirmed) return
+		try {
+			saving.value = true
+			await savePackingListCheckApi({
+				toNo: record.value.toNo,
+				codes: scanCodes.value
+			})
+			uni.showToast({
+				icon: "success",
+				title: "保存成功"
+			})
+			// 保存只是暂存，记录已落库，回到扫装箱单（TO #）的初始页，继续校验下一张
+			resetAll()
+		} catch (err) {
+			// 接口异常已由请求封装统一弹窗
+			console.log(err)
+		} finally {
+			saving.value = false
+		}
+	}
+
+	// 提交校验：后端重算一遍并落库
+	const submit = async () => {
+		if (submitting.value || saving.value || !record.value) return
+		if (!scanCodes.value.length) {
+			uni.showToast({
+				icon: "none",
+				title: "请先扫码"
+			})
+			return
+		}
+		const confirmed = await confirmAction(
+			"确认提交",
+			"提交后将生成校验记录并进入审核，扫码内容不能再修改。是否确认提交？",
+			"确认提交"
+		)
+		if (!confirmed) return
 		try {
 			submitting.value = true
 			const res = await submitPackingListCheckApi({
@@ -287,17 +357,13 @@
 				codes: scanCodes.value
 			})
 			const result = res.data as Obj
-			submitted.value = true
+			const passed = result && result.checkResult == 1
+			// 记录已保存，先回到扫装箱单（TO #）的初始页，结果弹窗叠在页面上，关掉即可继续校验下一张
+			resetAll()
 			uni.showModal({
 				title: "校验结果",
-				content: result && result.checkResult == 1
-					? "校验通过，记录已保存"
-					: "存在差异，记录已保存",
-				showCancel: false,
-				success: () => {
-					// 记录已保存，回到扫装箱单（TO #）的初始页，继续校验下一张
-					resetAll()
-				}
+				content: passed ? "校验通过，记录已保存" : "存在差异，记录已保存",
+				showCancel: false
 			})
 		} catch (err) {
 			// 接口异常已由请求封装统一弹窗
@@ -318,7 +384,6 @@
 		diffCount.value = 0
 		pass.value = false
 		alreadyCheckedCodes.value = []
-		submitted.value = false
 		diffOnly.value = false
 		codesOpen.value = true
 		toNoInput.value = ""
@@ -432,7 +497,7 @@
 			</view>
 
 			<!-- 步骤二：扫托码/箱码 -->
-			<view v-if="!submitted" class="scan-card">
+			<view class="scan-card">
 				<view class="card-head">
 					<text class="card-title">扫描托码 / 箱码</text>
 					<text class="card-sub">扫完自动核对</text>
@@ -442,12 +507,6 @@
 						placeholder="扫描托码或箱码" clearable focus></up-input-scan>
 				</view>
 				<view class="scan-tip">扫过托码后不能再扫该托的箱码；装箱单外 / 超量会先提示确认</view>
-			</view>
-
-			<!-- 提交结果 -->
-			<view v-if="submitted" class="result-banner" :class="pass ? 'banner-pass' : 'banner-fail'">
-				<text class="banner-title">{{ pass ? '校验通过' : '存在差异' }}</text>
-				<text class="banner-sub">记录已保存，可在 web「标准装箱单 · 校验记录」查看</text>
 			</view>
 
 			<!-- 汇总 -->
@@ -496,7 +555,7 @@
 							<text class="part-name">{{ row.partName || '-' }}</text>
 						</view>
 						<text class="col-num">{{ fmtQty(row.expectedQuantity) }}</text>
-						<text class="col-num">{{ rowStatus(row) ? fmtQty(row.scannedQuantity) : '-' }}</text>
+						<text class="col-num" :class="{ 'col-scanned': rowStatus(row) }">{{ rowStatus(row) ? fmtQty(row.scannedQuantity) : '-' }}</text>
 						<text class="col-num col-diff">{{ diffText(row) }}</text>
 						<text class="col-status">
 							<text class="status-tag">{{ statusText(rowStatus(row)) }}</text>
@@ -526,18 +585,24 @@
 							<text class="code-value">{{ item.code }}</text>
 							<text class="code-sub">{{ codeSub(item) }}</text>
 						</view>
-						<up-icon v-if="!submitted" name="trash" color="#f56c6c" size="18"
-							class="code-del" @click.stop="removeCode(index)"></up-icon>
+						<!-- 删除必须是原生节点承接点击：up-icon 的 click 事件只回传 index，带 .stop 会在 stopPropagation 上抛错 -->
+						<view class="code-del" @click.stop="removeCode(index)">
+							<up-icon name="trash" color="#f56c6c" size="18"></up-icon>
+						</view>
 					</view>
 					<view v-if="!codes.length" class="empty">还没有扫码</view>
 				</view>
 			</view>
 		</template>
 
-		<!-- 底部固定栏：提交后最新记录待审核，不允许再次校验，提交成功即返回上一页 -->
-		<view v-if="record && !submitted" class="tool-bar">
+		<!-- 底部固定栏：保存只暂存不进入审核；保存/提交成功后都回到扫装箱单页，继续校验下一张 -->
+		<view v-if="record" class="tool-bar">
+			<up-button type="primary" text="保存" shape="circle" plain style="flex: 1; margin-right: 20rpx"
+				:loading="saving" :disabled="saving || submitting || !scanCodes.length"
+				@click="saveDraft"></up-button>
 			<up-button type="success" text="提交校验" shape="circle" style="flex: 1"
-				:loading="submitting" :disabled="submitting || !scanCodes.length" @click="submit"></up-button>
+				:loading="submitting" :disabled="submitting || saving || !scanCodes.length"
+				@click="submit"></up-button>
 		</view>
 	</view>
 </template>
@@ -673,8 +738,7 @@
 	.scan-card,
 	.stat-card,
 	.part-card,
-	.code-card,
-	.result-banner {
+	.code-card {
 		margin-top: 20rpx;
 		padding: 24rpx 28rpx;
 		background-color: #ffffff;
@@ -773,39 +837,6 @@
 		color: #909399;
 		font-size: 22rpx;
 		line-height: 1.5;
-	}
-
-	/* 提交结果 */
-	.result-banner {
-		display: flex;
-		flex-direction: column;
-	}
-
-	.banner-pass {
-		background-color: #e8f5e9;
-	}
-
-	.banner-fail {
-		background-color: #fdecea;
-	}
-
-	.banner-title {
-		font-size: 36rpx;
-		font-weight: bold;
-	}
-
-	.banner-pass .banner-title {
-		color: #2e9e4f;
-	}
-
-	.banner-fail .banner-title {
-		color: #f56c6c;
-	}
-
-	.banner-sub {
-		margin-top: 8rpx;
-		color: #606266;
-		font-size: 24rpx;
 	}
 
 	/* 汇总条 */
@@ -930,6 +961,10 @@
 	.part-thead .col-status {
 		color: #909399;
 		font-size: 22rpx;
+	}
+
+	.col-scanned {
+		color: #2e9e4f;
 	}
 
 	.col-diff {
