@@ -4,9 +4,79 @@
 	import { globalColor } from "@/store/theme"
 	import { routes } from "@/store/route"
 	import { useLogin } from "@/hook/useLogin"
+	import { API_BASE_URL_KEY, getDefaultBaseUrl } from "@/util/common"
 	import manifestJson from "@/manifest.json"
 
 	const { logging, login } = useLogin()
+
+	// 接口地址配置：留空走环境变量的默认地址
+	const configShow = ref(false)
+	const apiBaseInput = ref("")
+	const defaultBaseUrl = getDefaultBaseUrl()
+
+	// 打开配置弹窗，带出已保存的值
+	const openConfig = () => {
+		apiBaseInput.value = String(uni.getStorageSync(API_BASE_URL_KEY) || "")
+		configShow.value = true
+	}
+
+	// 接口地址校验：http(s) 绝对地址或以 / 开头的相对地址，末尾统一补 /
+	const normalizeApiBase = (raw : string) => {
+		const value = (raw || "").trim()
+		if (!value) {
+			uni.showToast({
+				icon: "none",
+				title: "请输入接口地址"
+			})
+			return ""
+		}
+		if (!/^https?:\/\//i.test(value) && value.charAt(0) != "/") {
+			uni.showToast({
+				icon: "none",
+				title: "接口地址需以 http:// 或 https:// 开头"
+			})
+			return ""
+		}
+		return value.charAt(value.length - 1) == "/" ? value : value + "/"
+	}
+
+	// 保存配置：请求按请求实时取地址，保存后下一次请求即生效
+	const saveApiBase = () => {
+		const value = normalizeApiBase(apiBaseInput.value)
+		if (!value) return
+		try {
+			uni.setStorageSync(API_BASE_URL_KEY, value)
+			configShow.value = false
+			uni.showToast({
+				icon: "none",
+				title: "接口地址已保存"
+			})
+		} catch (err) {
+			console.log(err)
+			uni.showToast({
+				icon: "none",
+				title: "保存失败"
+			})
+		}
+	}
+
+	// 清除配置，回到环境变量默认地址
+	const resetApiBase = () => {
+		try {
+			uni.removeStorageSync(API_BASE_URL_KEY)
+			apiBaseInput.value = ""
+			uni.showToast({
+				icon: "none",
+				title: "已恢复默认地址"
+			})
+		} catch (err) {
+			console.log(err)
+			uni.showToast({
+				icon: "none",
+				title: "恢复失败"
+			})
+		}
+	}
 
 	// 登录表单
 	const loginForm = ref({
@@ -71,6 +141,9 @@
 			<view></view>
 		</template>
 		<template #right>
+			<view class="config-entry" @click="openConfig">
+				<up-icon name="setting" size="20" color="#606266"></up-icon>
+			</view>
 		</template>
 	</u-navbar>
 
@@ -94,11 +167,77 @@
 		</up-form>
 		<up-button class="btn-item" @click="initLogin" type="primary" text="登录" :loading="logging"
 			loadingMode="circle"></up-button>
-		<!-- <up-button class="btn-item" @click="initLogin" type="primary" text="系统配置"></up-button> -->
 	</view>
+
+	<!-- 系统配置：后端接口地址 -->
+	<up-popup :show="configShow" mode="center" :round="10" @close="configShow = false">
+		<view class="config-popup">
+			<view class="config-head">
+				<text class="config-title">系统配置</text>
+				<text class="config-close" @click="configShow = false">×</text>
+			</view>
+			<view class="config-label">后端接口地址</view>
+			<up-input v-model="apiBaseInput" class="input-item" border="surround" clearable
+				placeholder="留空使用默认地址"></up-input>
+			<view class="config-default">默认：{{ defaultBaseUrl }}</view>
+			<view class="config-btns">
+				<up-button type="info" text="恢复默认" size="small" shape="circle" plain style="flex: 1"
+					@click="resetApiBase"></up-button>
+				<up-button type="primary" text="保存" size="small" shape="circle" style="flex: 1; margin-left: 20rpx"
+					@click="saveApiBase"></up-button>
+			</view>
+		</view>
+	</up-popup>
 </template>
 
 <style scoped lang="scss">
+	.config-entry {
+		padding: 10rpx 20rpx;
+	}
+
+	.config-popup {
+		width: 80vw;
+		max-width: 560px;
+		padding: 36rpx 32rpx 32rpx;
+		box-sizing: border-box;
+
+		.config-head {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+		}
+
+		.config-title {
+			font-size: 30rpx;
+			font-weight: 600;
+			color: #303133;
+		}
+
+		.config-close {
+			font-size: 40rpx;
+			color: #909399;
+			line-height: 1;
+		}
+
+		.config-label {
+			margin-top: 28rpx;
+			font-size: 26rpx;
+			color: #606266;
+		}
+
+		.config-default {
+			margin-top: 14rpx;
+			font-size: 22rpx;
+			color: #909399;
+			word-break: break-all;
+		}
+
+		.config-btns {
+			display: flex;
+			margin-top: 34rpx;
+		}
+	}
+
 	.login-container {
 		position: fixed;
 		top: 50%;

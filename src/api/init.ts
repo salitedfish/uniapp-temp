@@ -16,8 +16,13 @@ type RequestOptions = UniApp.RequestOptions & { params ?: Obj }
 // 封装请求
 export class URequest {
 
-	// 基础配置
-	constructor(private baseConfig : { baseUrl : string }) { }
+	// 基础配置：baseUrl 可传取值函数，按请求实时解析（登录页配置改动后立即生效）
+	constructor(private baseConfig : { baseUrl : string | (() => string) }) { }
+
+	// 当前请求要用的后端地址
+	private resolveBaseUrl() {
+		return typeof this.baseConfig.baseUrl == "function" ? this.baseConfig.baseUrl() : this.baseConfig.baseUrl
+	}
 
 	public async get<T>(config : RequestOptions) {
 		config.method = 'GET'
@@ -47,7 +52,7 @@ export class URequest {
 			config.header = { ...genHeader(), ...config.header }
 		}
 		// config.withCredentials = true          
-		config.url = this.baseConfig.baseUrl + config.url
+		config.url = this.resolveBaseUrl() + config.url
 
 		if (config.params) {
 			config.url = useGenParamsUrl(config.url, config.params)

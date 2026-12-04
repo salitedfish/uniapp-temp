@@ -1,6 +1,7 @@
 import { Printer } from "@/fun/printer"
 import { printPage } from "@/store/print"
 import { blueToothStore } from "@/store/blueTooth"
+import { setCustomModal } from "@/store/customModal"
 
 /**
  * 生成箱码标签的 TSPL 指令：上面二维码，下面码值。
@@ -48,10 +49,7 @@ const printerReady = () => {
 export const printBoxQrs = async (values : string[]) => {
 	if (!values.length) return false
 	if (!printerReady()) {
-		uni.showToast({
-			icon: "none",
-			title: "请先连接蓝牙打印机"
-		})
+		setCustomModal({ visiable: true, content: "请先连接蓝牙打印机" })
 		return false
 	}
 	const printer = new Printer()

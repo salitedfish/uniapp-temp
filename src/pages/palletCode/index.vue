@@ -6,6 +6,7 @@
 	import { routes } from "@/store/route"
 	import { findBoxBindingsApi, generatePalletCodeApi, markPalletCodesPrintedApi, printPalletCodeApi, todayPalletCodesApi } from "@/api/palletCode"
 	import type { PalletCodeRecord } from "@/api/palletCode"
+	import { setCustomModal } from "@/store/customModal"
 
 	// 单次最多绑定箱码数，与后端一致
 	const MAX_BOX_COUNT = 200
@@ -18,6 +19,9 @@
 	const rows = ref<BoxRow[]>([])
 	// 当前需要聚焦的行下标
 	const focusIndex = ref(-1)
+	// 「添加箱码」数量弹窗
+	const addQtyShow = ref(false)
+	const addQty = ref("")
 	const generating = ref(false)
 	const palletCode = ref("")
 	const boundCount = ref(0)
@@ -98,16 +102,68 @@
 	// 添加一个箱码输入框并自动聚焦
 	const addRow = () => {
 		if (rows.value.length >= MAX_BOX_COUNT) {
-			uni.showToast({
-				icon: "none",
-				title: `单次最多绑定 ${MAX_BOX_COUNT} 个箱码`
-			})
+			setCustomModal({ visiable: true, content: `单次最多绑定 ${MAX_BOX_COUNT} 个箱码` })
 			return
 		}
 		rows.value.push(newRow())
 		nextTick(() => {
 			focusIndex.value = rows.value.length - 1
 		})
+	}
+
+	// 底部「添加箱码」：先弹窗问数量，再一次性追加对应数量的空输入框
+	const openAddQty = () => {
+		addQty.value = ""
+		addQtyShow.value = true
+	}
+
+	const closeAddQty = () => {
+		addQtyShow.value = false
+		addQty.value = ""
+	}
+
+	// 确认数量：超出单次上限直接拦，添加后聚焦第一个新增输入框
+	const confirmAddQty = () => {
+		const num = Number(addQty.value)
+		if (!addQty.value || !Number.isInteger(num) || num <= 0) {
+			setCustomModal({ visiable: true, content: "请输入正确的数量" })
+			return
+		}
+		const remain = MAX_BOX_COUNT - rows.value.length
+		if (num > remain) {
+			setCustomModal({
+				visiable: true,
+				content: remain > 0 ? `最多 ${MAX_BOX_COUNT} 个，还可添加 ${remain} 个` : `单次最多绑定 ${MAX_BOX_COUNT} 个箱码`
+			})
+			return
+		}
+		const start = rows.value.length
+		for (let i = 0; i < num; i++) {
+			rows.value.push(newRow())
+		}
+		addQtyShow.value = false
+		addQty.value = ""
+		nextTick(() => {
+			focusIndex.value = start
+		})
+	}
+
+	// 扫码成功后把焦点移到下一个空输入框；后面没有就回头找，全满则取消聚焦
+	const focusNextEmpty = (fromIndex : number) => {
+		const len = rows.value.length
+		for (let i = fromIndex + 1; i < len; i++) {
+			if (!(rows.value[i].code || "").trim()) {
+				focusIndex.value = i
+				return
+			}
+		}
+		for (let i = 0; i < fromIndex; i++) {
+			if (!(rows.value[i].code || "").trim()) {
+				focusIndex.value = i
+				return
+			}
+		}
+		focusIndex.value = -1
 	}
 
 	// 重新聚焦到指定行
@@ -131,23 +187,19 @@
 		if (!isValidBoxCode(value)) {
 			row.code = ""
 			refocus(index)
-			uni.showToast({
-				icon: "none",
-				title: "箱码格式不正确"
-			})
+			setCustomModal({ visiable: true, content: "箱码格式不正确" })
 			return
 		}
 		for (let i = 0; i < rows.value.length; i++) {
 			if (i != index && (rows.value[i].code || "").trim() == value) {
 				row.code = ""
 				refocus(index)
-				uni.showToast({
-					icon: "none",
-					title: `箱码重复: ${value}`
-				})
+				setCustomModal({ visiable: true, content: `箱码重复: ${value}` })
 				return
 			}
 		}
+		// 当前行已有效，焦点直接移到下一个空输入框，方便连续扫码
+		focusNextEmpty(index)
 		// 已绑定托码的箱码不能再绑其他托码，必须先把原托码删掉
 		try {
 			const res = await findBoxBindingsApi([value])
@@ -157,11 +209,9 @@
 			if (!bound) return
 			current.code = ""
 			refocus(index)
-			uni.showModal({
-				title: "不能重复绑定",
-				content: `箱码已绑定托码 ${bound.palletCode || ""}，不能重复绑定。如需重新组托，请先删除原托码。`,
-				showCancel: false,
-				confirmText: "知道了"
+			setCustomModal({
+				visiable: true,
+				content: `箱码已绑定托码 ${bound.palletCode || ""}，不能重复绑定。如需重新组托，请先删除原托码。`
 			})
 		} catch (err) {
 			// 接口异常已由请求封装统一弹窗，清掉本行避免带着未知状态提交
@@ -188,37 +238,36 @@
 	// 生成托码：箱码交后端绑定
 	const generate = async () => {
 		if (generating.value) return
-		const codes = rows.value.map(row => (row.code || "").trim()).filter(Boolean)
-		if (!codes.length) {
-			uni.showToast({
-				icon: "none",
-				title: "请先添加箱码"
-			})
+		if (!rows.value.length) {
+			setCustomModal({ visiable: true, content: "请先添加箱码" })
 			return
 		}
+		// 有输入框就必须全部扫完；有空的先聚焦到第一个空行
+		const emptyCount = rows.value.filter(row => !(row.code || "").trim()).length
+		if (emptyCount > 0) {
+			const firstEmpty = rows.value.findIndex(row => !(row.code || "").trim())
+			if (firstEmpty >= 0) focusIndex.value = firstEmpty
+			setCustomModal({ visiable: true, content: `还有 ${emptyCount} 个箱码未扫描` })
+			return
+		}
+		const codes = rows.value.map(row => (row.code || "").trim()).filter(Boolean)
 		const seen = new Set<string>()
 		for (const code of codes) {
 			if (!isValidBoxCode(code)) {
-				uni.showToast({
-					icon: "none",
-					title: `箱码格式不正确: ${code.length > 30 ? code.slice(0, 30) + "..." : code}`
+				setCustomModal({
+					visiable: true,
+					content: `箱码格式不正确: ${code.length > 30 ? code.slice(0, 30) + "..." : code}`
 				})
 				return
 			}
 			if (seen.has(code)) {
-				uni.showToast({
-					icon: "none",
-					title: `箱码重复: ${code}`
-				})
+				setCustomModal({ visiable: true, content: `箱码重复: ${code}` })
 				return
 			}
 			seen.add(code)
 		}
 		if (!printerName.value) {
-			uni.showToast({
-				icon: "none",
-				title: "请选择打印机"
-			})
+			setCustomModal({ visiable: true, content: "请选择打印机" })
 			return
 		}
 		printOk.value = null
@@ -260,10 +309,7 @@
 	const reprintRecord = async (item : PalletCodeRecord) => {
 		if (rowPrinting.value[item.id]) return
 		if (!printerName.value) {
-			uni.showToast({
-				icon: "none",
-				title: "请选择打印机"
-			})
+			setCustomModal({ visiable: true, content: "请选择打印机" })
 			return
 		}
 		try {
@@ -357,10 +403,10 @@
 			<view v-else class="code-empty">
 				<view class="empty-icon">托</view>
 				<text class="empty-title">还没有箱码</text>
-				<text class="empty-sub">点击下方「添加箱码」开始扫描</text>
+				<text class="empty-sub">点击「添加箱码」开始扫描</text>
 			</view>
 
-			<view v-if="rows.length" class="add-line" @click="addRow">
+			<view class="add-line" @click="addRow">
 				<up-icon name="plus" color="#2979ff" size="16"></up-icon>
 				<text class="add-line-text">添加箱码</text>
 			</view>
@@ -427,11 +473,36 @@
 		<!-- 固定在页面底部 -->
 		<view class="tool-bar">
 			<up-button type="primary" text="添加箱码" icon="plus" shape="circle" custom-style="flex: 1"
-				:disabled="generating" @click="addRow"></up-button>
+				:disabled="generating" @click="openAddQty"></up-button>
 			<up-button type="success" :text="filledCount ? `生成托码（${filledCount}）` : '生成托码'" shape="circle"
 				custom-style="flex: 1; margin-left: 20rpx" :loading="generating" :disabled="generating"
 				@click="generate"></up-button>
 		</view>
+
+		<!-- 添加箱码数量弹窗 -->
+		<up-popup :show="addQtyShow" mode="center" :round="10" @close="closeAddQty">
+			<view class="qty-popup">
+				<view class="qty-head">
+					<text class="qty-title">添加箱码</text>
+					<text class="qty-close" @click="closeAddQty">×</text>
+				</view>
+				<view class="qty-input-wrap">
+					<text class="qty-label">要添加的空输入框数量</text>
+					<up-input v-model="addQty" type="number" placeholder="请输入数量" clearable class="input-item"
+						:focus="addQtyShow" border="surround"></up-input>
+				</view>
+				<view class="qty-tip">当前已有 {{ rows.length }} 个，单次最多 {{ MAX_BOX_COUNT }} 个</view>
+				<view class="qty-btns">
+					<up-button type="info" text="取消" size="small" shape="circle" plain style="flex: 1"
+						@click="closeAddQty"></up-button>
+					<up-button type="primary" text="确定添加" size="small" shape="circle"
+						style="flex: 1; margin-left: 20rpx" :disabled="generating" @click="confirmAddQty"></up-button>
+				</view>
+			</view>
+		</up-popup>
+
+		<!-- 全局异常提示（红色、点确认关闭） -->
+		<CustomModal></CustomModal>
 	</view>
 </template>
 
@@ -709,6 +780,53 @@
 		margin-left: 8rpx;
 		color: #2979ff;
 		font-size: 26rpx;
+	}
+
+	/* 添加箱码数量弹窗 */
+	.qty-popup {
+		width: 80vw;
+		padding: 32rpx;
+	}
+
+	.qty-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.qty-title {
+		color: #303133;
+		font-size: 34rpx;
+		font-weight: bold;
+	}
+
+	.qty-close {
+		padding: 0 8rpx;
+		color: #c0c4cc;
+		font-size: 44rpx;
+		line-height: 1;
+	}
+
+	.qty-input-wrap {
+		margin-top: 20rpx;
+	}
+
+	.qty-label {
+		display: block;
+		margin-bottom: 10rpx;
+		color: #606266;
+		font-size: 24rpx;
+	}
+
+	.qty-tip {
+		margin-top: 16rpx;
+		color: #909399;
+		font-size: 22rpx;
+	}
+
+	.qty-btns {
+		display: flex;
+		margin-top: 28rpx;
 	}
 
 	/* 生成结果 */

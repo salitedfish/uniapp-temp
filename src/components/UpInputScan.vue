@@ -1,14 +1,30 @@
 <script lang="ts" setup>
+	import { nextTick, ref, watch } from "vue"
 	import ScanCode from "@/components/ScanCode.vue"
 	import { useDebounce } from "@ultra-man/noa"
 
 	const props = defineProps<{
 		manInput ?: boolean,
+		focus ?: boolean
 	}>()
 
 	const emit = defineEmits<{
 		(event : "scanSuccess", result : string) : void;
 	}>()
+
+	// 输入框聚焦状态：父组件传 focus 时跟随；扫码处理完可由父组件调用 focus() 重新聚焦
+	const focused = ref(!!props.focus)
+	watch(() => props.focus, (val) => {
+		focused.value = !!val
+	})
+
+	// 焦点定回输入框：focus 需从 false 变 true 才会重新拉起
+	const refocus = async () => {
+		focused.value = false
+		await nextTick()
+		focused.value = true
+	}
+	defineExpose({ focus: refocus })
 
 	// 摄像头扫码
 	const scanSuccess = (res : string) => {
@@ -36,7 +52,7 @@
 </script>
 
 <template>
-	<up-input @change="changeSuccess" @blur="blurSuccess">
+	<up-input :focus="focused" @change="changeSuccess" @blur="blurSuccess">
 		<template #suffix>
 			<ScanCode @scanSuccess="scanSuccess"></ScanCode>
 		</template>

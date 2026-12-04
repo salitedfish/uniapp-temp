@@ -12,7 +12,8 @@
 				</slot>
 			</div>
 			<view class="btn-box">
-				<view class="btn" @click="cancel">取消</view>
+				<!-- 纯提示（未传 cancel 回调）只留「确认」，必须点它才能关闭 -->
+				<view v-if="customModalStore.cancel" class="btn" @click="cancel">取消</view>
 				<view class="btn" @click="confirm">确认</view>
 			</view>
 		</view>
@@ -60,7 +61,8 @@
 		right: 0;
 		top: 0;
 		bottom: 0;
-		z-index: 999;
+		/* 要盖住 uview-plus 弹层（u-popup 的 mask 层级在 10000 以上），否则弹层里触发的异常提示会被挡住 */
+		z-index: 100000;
 		background-color: v-bind("globalColor.error");
 		opacity: 0.5
 	}
@@ -73,7 +75,7 @@
 		width: 80vw;
 		min-height: 320rpx;
 		transform: translate(-50%, -60%);
-		z-index: 9999;
+		z-index: 100001;
 		border-radius: 10px;
 		color: #fff;
 		display: flex;

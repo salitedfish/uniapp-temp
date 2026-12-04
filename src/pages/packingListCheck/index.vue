@@ -13,6 +13,7 @@
 		PackingListCheckPartRow,
 		PackingListCheckPreview
 	} from "@/api/packingListCheck"
+	import { setCustomModal } from "@/store/customModal"
 
 	// 扫描前异常快照：零件号 → 状态 + 已扫数量
 	type AnomalySnapshot = { [partNo : string] : { status : number; scanned : number } }
@@ -60,6 +61,8 @@
 
 	const toNoInput = ref("")
 	const codeInput = ref("")
+	// 扫码输入框引用：每次扫码处理完把焦点定回这里
+	const codeScanRef = ref<InstanceType<typeof UpInputScan> | null>(null)
 
 	// 当前展示的零件行：可切换只看差异
 	const displayRows = computed(() => {
@@ -173,7 +176,7 @@
 		alreadyCheckedCodes.value = state.alreadyCheckedCodes
 	}
 
-	// 记录扫码前已有的异常，避免同一个异常反复提示
+	// 记录扫码前已有的异常数量，避免同一个异常反复提示
 	const snapshotAnomalies = () => {
 		const snapshot : AnomalySnapshot = {}
 		for (const row of rows.value) {
@@ -187,23 +190,22 @@
 		return snapshot
 	}
 
-	// 找出本次扫码新引入的异常：新出现的装箱单外零件、新出现或数量继续增加的多件
-	const collectNewAnomalies = (before : AnomalySnapshot) => {
+	// 本次扫码是否新增了装箱单外零件（状态 4）或让已有单外零件数量增加：装箱单外零件不允许添加
+	const introducedOutside = (before : AnomalySnapshot) => {
+		return rows.value.some(row => {
+			if (row.status != 4) return false
+			const prev = before[row.partNo]
+			return !prev || Number(row.scannedQuantity) > prev.scanned
+		})
+	}
+
+	// 找出本次扫码新引入或继续增加的超装（状态 3）
+	const collectOverAnomalies = (before : AnomalySnapshot) => {
 		const list : ScanAnomaly[] = []
 		for (const row of rows.value) {
-			if (row.status != 3 && row.status != 4) continue
+			if (row.status != 3) continue
 			const prev = before[row.partNo]
-			if (row.status == 4) {
-				if (!prev || prev.status != 4) {
-					list.push({
-						partNo: row.partNo,
-						partName: row.partName,
-						status: row.status,
-						expected: Number(row.expectedQuantity) || 0,
-						scanned: Number(row.scannedQuantity) || 0
-					})
-				}
-			} else if (!prev || prev.status != 3 || Number(row.scannedQuantity) > prev.scanned) {
+			if (!prev || prev.status != 3 || Number(row.scannedQuantity) > prev.scanned) {
 				list.push({
 					partNo: row.partNo,
 					partName: row.partName,
@@ -218,18 +220,9 @@
 
 	// 拼确认提示文案
 	const buildAnomalyMessage = (list : ScanAnomaly[]) => {
-		const outside = list.filter(item => item.status == 4)
-		const over = list.filter(item => item.status == 3)
-		const lines : string[] = []
-		if (outside.length) {
-			lines.push("装箱单外零件：" + outside.map(item =>
-				`${item.partNo}（${fmtQty(item.scanned)} 件）`).join("、"))
-		}
-		if (over.length) {
-			lines.push("超出应装数量：" + over.map(item =>
-				`${item.partNo} 应装 ${fmtQty(item.expected)}，已扫 ${fmtQty(item.scanned)}`).join("；"))
-		}
-		return lines.join("\n") + "\n是否继续添加该码？"
+		const lines : string[] = list.map(item =>
+			`${item.partNo} 应装 ${fmtQty(item.expected)}，已扫 ${fmtQty(item.scanned)}`)
+		return "超出应装数量：" + lines.join("；") + "\n是否继续添加该码？"
 	}
 
 	// 添加前确认：用户取消则不加这个码
@@ -250,31 +243,42 @@
 	const onScan = async (code : string) => {
 		const value = (code || "").trim()
 		codeInput.value = ""
-		if (!value) return
-		if (!record.value) {
-			await loadPackingList(value)
-			return
-		}
-		const beforeState = snapshotPreview()
-		const before = snapshotAnomalies()
-		scanCodes.value.push(value)
-		const ok = await refreshPreview()
-		if (!ok) {
-			restorePreview(beforeState)
-			return
-		}
-		// 当前装箱单自己已校验过的码仍可使用，提示一下；其他装箱单校验过的码由后端拦截弹窗
-		if (alreadyCheckedCodes.value.includes(value)) {
-			uni.showToast({
-				icon: "none",
-				title: `该码已由当前装箱单 ${record.value ? record.value.toNo : ""} 校验，可继续使用`
-			})
-		}
-		const anomalies = collectNewAnomalies(before)
-		if (!anomalies.length) return
-		const confirmed = await confirmAdd(anomalies)
-		if (!confirmed) {
-			restorePreview(beforeState)
+		try {
+			if (!value) return
+			if (!record.value) {
+				await loadPackingList(value)
+				return
+			}
+			const beforeState = snapshotPreview()
+			const before = snapshotAnomalies()
+			scanCodes.value.push(value)
+			const ok = await refreshPreview()
+			if (!ok) {
+				restorePreview(beforeState)
+				return
+			}
+			// 装箱单外的零件直接拒绝，不进入确认流程
+			if (introducedOutside(before)) {
+				restorePreview(beforeState)
+				setCustomModal({ visiable: true, content: "装箱单外的零件不允许添加" })
+				return
+			}
+			// 当前装箱单自己已校验过的码仍可使用，提示一下；其他装箱单校验过的码由后端拦截弹窗
+			if (alreadyCheckedCodes.value.includes(value)) {
+				uni.showToast({
+					icon: "none",
+					title: `该码已由当前装箱单 ${record.value ? record.value.toNo : ""} 校验，可继续使用`
+				})
+			}
+			const anomalies = collectOverAnomalies(before)
+			if (!anomalies.length) return
+			const confirmed = await confirmAdd(anomalies)
+			if (!confirmed) {
+				restorePreview(beforeState)
+			}
+		} finally {
+			// 扫完（含确认/回滚/提示弹窗）焦点定回扫码框，便于连续扫码
+			codeScanRef.value?.focus()
 		}
 	}
 
@@ -302,10 +306,7 @@
 	const saveDraft = async () => {
 		if (saving.value || submitting.value || !record.value) return
 		if (!scanCodes.value.length) {
-			uni.showToast({
-				icon: "none",
-				title: "请先扫码"
-			})
+			setCustomModal({ visiable: true, content: "请先扫码" })
 			return
 		}
 		const confirmed = await confirmAction(
@@ -338,10 +339,7 @@
 	const submit = async () => {
 		if (submitting.value || saving.value || !record.value) return
 		if (!scanCodes.value.length) {
-			uni.showToast({
-				icon: "none",
-				title: "请先扫码"
-			})
+			setCustomModal({ visiable: true, content: "请先扫码" })
 			return
 		}
 		const confirmed = await confirmAction(
@@ -481,7 +479,7 @@
 				<view class="rule-item">只比对每种零件的总数量，不区分在哪一托、哪一箱</view>
 				<view class="rule-item">同一托码 / 箱码不能重复扫描</view>
 				<view class="rule-item">扫过托码后，不能再扫该托下的箱码；先扫箱码再扫托码可以</view>
-				<view class="rule-item">扫到装箱单外零件或超出应装数量，会先弹窗确认再添加</view>
+				<view class="rule-item">扫到装箱单外的零件不允许添加；超出应装数量会先弹窗确认</view>
 			</view>
 		</template>
 
@@ -503,10 +501,10 @@
 					<text class="card-sub">扫完自动核对</text>
 				</view>
 				<view class="scan-box">
-					<up-input-scan key="codeScan" v-model="codeInput" @scanSuccess="onScan"
+					<up-input-scan ref="codeScanRef" key="codeScan" v-model="codeInput" @scanSuccess="onScan"
 						placeholder="扫描托码或箱码" clearable focus></up-input-scan>
 				</view>
-				<view class="scan-tip">扫过托码后不能再扫该托的箱码；装箱单外 / 超量会先提示确认</view>
+				<view class="scan-tip">扫过托码后不能再扫该托的箱码；装箱单外的零件不允许添加，超量会先提示确认</view>
 			</view>
 
 			<!-- 汇总 -->
@@ -604,6 +602,9 @@
 				:loading="submitting" :disabled="submitting || saving || !scanCodes.length"
 				@click="submit"></up-button>
 		</view>
+
+		<!-- 全局异常提示（红色、点确认关闭） -->
+		<CustomModal></CustomModal>
 	</view>
 </template>
 

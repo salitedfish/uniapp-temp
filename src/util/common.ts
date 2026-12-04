@@ -24,8 +24,11 @@ export const genLocalFileUrl = (fileUrl : string) => {
 	// #endif
 }
 
-// 获取后端地址
-export const getBaseUrl = () => {
+// 登录页系统配置可改后端接口地址，配置存本地 storage，优先于环境变量
+export const API_BASE_URL_KEY = "apiBaseUrl"
+
+// 环境变量里配置的默认后端地址（各端构建目标不同）
+export const getDefaultBaseUrl = () => {
 	let baseUrl = ""
 	// #ifdef APP-PLUS
 	if (process.env.NODE_ENV === Env.DEV) {
@@ -39,6 +42,12 @@ export const getBaseUrl = () => {
 	baseUrl = import.meta.env.VITE_BASE_API_URL_WEB
 	// #endif
 	return baseUrl
+}
+
+// 当前生效的后端地址：登录页配置过用配置值，否则用环境变量默认值
+export const getBaseUrl = () => {
+	const custom = String(uni.getStorageSync(API_BASE_URL_KEY) || "").trim()
+	return custom || getDefaultBaseUrl()
 }
 
 // 展示用: 库里(报工附件/文档/检验单图片/APK地址)存的是后端映射的相对路径(如 uploadFiles/file/fujian/202609/xxx.png),

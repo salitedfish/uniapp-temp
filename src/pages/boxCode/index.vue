@@ -2,9 +2,11 @@
 	import { onMounted, ref } from "vue"
 	import CustomNavBar from "@/components/CustomNavBar.vue"
 	import UpInputScan from "@/components/UpInputScan.vue"
+	import AutoConnectBlueTooth from "@/components/AutoConnectBlueTooth.vue"
 	import { routes } from "@/store/route"
 	import { batchGenerateBoxCodesApi, markBoxCodesPrintedApi, todayBoxCodesApi } from "@/api/boxCode"
 	import type { BoxCodeRecord } from "@/api/boxCode"
+	import { setCustomModal } from "@/store/customModal"
 	import { printBoxQrs } from "./util"
 
 	// 同一个条码扫第二次时，从缓存里带出上次的数量
@@ -24,6 +26,8 @@
 	const historyLoading = ref(false)
 	// 打码记录行内打印状态，按记录 id 独立控制
 	const rowPrinting = ref<Record<string, boolean>>({})
+	// 蓝牙重连组件：进页面时自动重连上次使用的打印机
+	const autoConnectBlueTooth = ref<InstanceType<typeof AutoConnectBlueTooth> | null>(null)
 
 	// 当天本人生成的箱码，进页面时查一次，生成成功后重查
 	const loadHistory = async () => {
@@ -53,6 +57,7 @@
 
 	onMounted(() => {
 		loadHistory()
+		autoConnectBlueTooth.value?.checkBlueTooth()
 	})
 
 	// 扫码/扫码枪结果：带出缓存数量并打开数量弹窗
@@ -71,25 +76,16 @@
 	const confirmQty = async () => {
 		const num = Number(qty.value)
 		if (!qty.value || !Number.isInteger(num) || num <= 0) {
-			uni.showToast({
-				icon: "none",
-				title: "请输入正确的数量"
-			})
+			setCustomModal({ visiable: true, content: "请输入正确的数量" })
 			return
 		}
 		const count = Number(printCount.value)
 		if (!printCount.value || !Number.isInteger(count) || count <= 0) {
-			uni.showToast({
-				icon: "none",
-				title: "请输入正确的打码数量"
-			})
+			setCustomModal({ visiable: true, content: "请输入正确的打码数量" })
 			return
 		}
 		if (count > 100) {
-			uni.showToast({
-				icon: "none",
-				title: "打码数量不能超过100"
-			})
+			setCustomModal({ visiable: true, content: "打码数量不能超过100" })
 			return
 		}
 		try {
@@ -145,10 +141,7 @@
 			}
 		} catch (err) {
 			console.log(err)
-			uni.showToast({
-				icon: "none",
-				title: "打印失败"
-			})
+			setCustomModal({ visiable: true, content: "打印失败" })
 		} finally {
 			printing.value = false
 		}
@@ -163,10 +156,7 @@
 			if (ok) await markPrinted([item.boxCode])
 		} catch (err) {
 			console.log(err)
-			uni.showToast({
-				icon: "none",
-				title: "打印失败"
-			})
+			setCustomModal({ visiable: true, content: "打印失败" })
 		} finally {
 			rowPrinting.value[item.id] = false
 		}
@@ -176,6 +166,11 @@
 <template>
 	<view class="common-page-container box-page">
 		<CustomNavBar :title="routes.BoxCodeGenerate.style.navigationBarTitleText"></CustomNavBar>
+
+		<!-- 蓝牙打印机重连 -->
+		<view class="bt-connect">
+			<AutoConnectBlueTooth ref="autoConnectBlueTooth"></AutoConnectBlueTooth>
+		</view>
 
 		<!-- 顶部说明 -->
 		<view class="box-hero">
@@ -311,6 +306,9 @@
 				</view>
 			</view>
 		</up-popup>
+
+		<!-- 全局异常提示（红色、点确认关闭） -->
+		<CustomModal></CustomModal>
 	</view>
 </template>
 
@@ -320,6 +318,11 @@
 		min-height: 100vh;
 		padding-bottom: 40rpx;
 		background-color: #f5f6f8;
+	}
+
+	/* 蓝牙打印机重连 */
+	.bt-connect {
+		margin-top: 20rpx;
 	}
 
 	/* 顶部说明 */
