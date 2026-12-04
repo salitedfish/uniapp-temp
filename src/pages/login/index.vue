@@ -14,6 +14,16 @@
 		password: "",
 	})
 
+	// 打开系统配置页（配置后端接口地址）
+	const goConfig = () => {
+		uni.navigateTo({
+			url: routes.config.path,
+			fail: (err) => {
+				console.log("跳转系统配置失败：", err)
+			}
+		})
+	}
+
 	// 校验登录
 	const initLogin = useThrottle(() => {
 
@@ -71,6 +81,10 @@
 			<view></view>
 		</template>
 		<template #right>
+			<view class="config-entry" @click="goConfig">
+				<up-icon name="setting" size="18" color="#303133"></up-icon>
+				<text class="config-entry-text">系统配置</text>
+			</view>
 		</template>
 	</u-navbar>
 
@@ -99,6 +113,18 @@
 </template>
 
 <style scoped lang="scss">
+	.config-entry {
+		display: flex;
+		align-items: center;
+		padding: 0 20rpx;
+	}
+
+	.config-entry-text {
+		font-size: 26rpx;
+		color: #303133;
+		margin-left: 6rpx;
+	}
+
 	.login-container {
 		position: fixed;
 		top: 50%;

@@ -17,7 +17,14 @@ type RequestOptions = UniApp.RequestOptions & { params ?: Obj }
 export class URequest {
 
 	// 基础配置
-	constructor(private baseConfig : { baseUrl : string }) { }
+	// baseUrl 支持传函数：登录页「系统配置」可在运行时改接口地址，每次请求都要现取，
+	// 不能在模块加载时就把地址固定死
+	constructor(private baseConfig : { baseUrl : string | (() => string) }) { }
+
+	// 取当前生效的接口地址
+	private getBaseUrl() {
+		return typeof this.baseConfig.baseUrl == "function" ? this.baseConfig.baseUrl() : this.baseConfig.baseUrl
+	}
 
 	public async get<T>(config : RequestOptions) {
 		config.method = 'GET'
@@ -47,7 +54,7 @@ export class URequest {
 			config.header = { ...genHeader(), ...config.header }
 		}
 		// config.withCredentials = true          
-		config.url = this.baseConfig.baseUrl + config.url
+		config.url = this.getBaseUrl() + config.url
 
 		if (config.params) {
 			config.url = useGenParamsUrl(config.url, config.params)

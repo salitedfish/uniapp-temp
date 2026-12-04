@@ -24,8 +24,20 @@ export const genLocalFileUrl = (fileUrl : string) => {
 	// #endif
 }
 
-// 获取后端地址
-export const getBaseUrl = () => {
+// 接口地址配置的本地存储 key（登录页「系统配置」写入，删掉即恢复环境变量默认值）
+export const API_BASE_URL_STORAGE_KEY = "apiBaseUrl"
+
+// 规范化接口地址：去首尾空格；非空且不以 / 结尾时补一个 /
+// 请求封装是 baseUrl + 相对路径 直接拼接（如 .../ + token/login3），少了结尾的 / 会拼出坏地址
+export const normalizeBaseUrl = (url : string) => {
+	let target = (url || "").trim()
+	if (!target) return ""
+	if (target.charAt(target.length - 1) != "/") target += "/"
+	return target
+}
+
+// 环境变量里的默认后端地址（各端、各构建环境不同）
+export const getDefaultBaseUrl = () => {
 	let baseUrl = ""
 	// #ifdef APP-PLUS
 	if (process.env.NODE_ENV === Env.DEV) {
@@ -39,6 +51,14 @@ export const getBaseUrl = () => {
 	baseUrl = import.meta.env.VITE_BASE_API_URL_WEB
 	// #endif
 	return baseUrl
+}
+
+// 获取后端地址：本地配置过就用配置的，没配置才用环境变量的默认值
+// 每次调用现读 storage，改完配置无需重启应用，后续请求立即生效
+export const getBaseUrl = () => {
+	const custom = normalizeBaseUrl(uni.getStorageSync(API_BASE_URL_STORAGE_KEY))
+	if (custom) return custom
+	return getDefaultBaseUrl()
 }
 
 // H5 下把站内路径转成带 origin 的绝对地址:

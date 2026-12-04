@@ -19,6 +19,16 @@
 			"type": "nav"
 		},
 		{
+			"name": "config",
+			"path": "pages/config/index",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#f8f8f8",
+				"navigationBarTitleText": "系统配置"
+			},
+			"type": "nav"
+		},
+		{
 			"name": "home",
 			"path": "pages/home/index",
 			"style": {
