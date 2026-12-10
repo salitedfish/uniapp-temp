@@ -9,7 +9,8 @@
 	} from "@/hook/usePageTable"
 	// 接口
 	import {
-		getTracePageList
+		getTracePageList,
+		backendLinePrint
 	} from "@/api/trace"
 	//
 	import {
@@ -50,12 +51,90 @@
 	}
 
 	const showDetail = (content: string) => {
+		// 老记录可能没有备注/设备数据, 空内容不弹窗, 弹窗里也不再直接 split 空值
+		if (!content) {
+			uni.showToast({ icon: "none", title: "暂无详情" })
+			return
+		}
 		detail.content = content
 		detail.visible = true
 	}
 	const hideDetail = () => {
 		detail.visible = false
 		detail.content = ""
+	}
+
+	// 重打印: 记录列表每行带后端按规则过滤好的可打印条码(printItems),
+	// 只在开启了后端打印的工序显示入口; 打印走服务器打印机, 打印机名与报工页共用本地缓存
+	const reprint = reactive({
+		visible: false,
+		record: null as Obj | null,
+		printerName: "",
+		printingMap: {} as Record<string, boolean>
+	})
+
+	const reprintKey = (code: Obj) => `${code.codeRuleId}_${code.barcode}`
+
+	const printTimingText = (timing: number) => {
+		if (timing == 1) return "扫码后"
+		if (timing == 2) return "报工后"
+		return "-"
+	}
+
+	const openReprint = (record: Obj) => {
+		if (!record.printItems || record.printItems.length == 0) {
+			uni.showToast({ icon: "none", title: "该记录没有可重打印的条码" })
+			return
+		}
+		reprint.record = record
+		reprint.printerName = uni.getStorageSync("printer") || ""
+		reprint.printingMap = {}
+		reprint.visible = true
+	}
+
+	const closeReprint = () => {
+		reprint.visible = false
+		reprint.record = null
+	}
+
+	const reprintOne = async (code: Obj) => {
+		const record = reprint.record
+		if (!record) return
+		const printerName = uni.getStorageSync("printer") || ""
+		if (!printerName) {
+			uni.showToast({ icon: "none", title: "请先在报工页选择打印机" })
+			return
+		}
+		const key = reprintKey(code)
+		if (reprint.printingMap[key]) return
+		reprint.printingMap[key] = true
+		try {
+			const r = await backendLinePrint({
+				lineDetailId: record.lineDetailId || props.form.lineDetailId,
+				productCode: record.productCode || props.form.productCode,
+				printerName,
+				items: [{
+					codeRuleId: code.codeRuleId,
+					barcode: code.barcode
+				}]
+			})
+			// failed = 出纸/渲染失败; skipped = 缺模版/分段不匹配等配置问题 —— 有原因优先提示原因
+			const failed = (r && r.data && r.data.failed) || []
+			const skipped = (r && r.data && r.data.skipped) || []
+			const problem = failed[0] || skipped[0]
+			if (problem) {
+				uni.showToast({ icon: "none", title: problem.reason || "打印失败" })
+			} else if (r && r.data && r.data.printed > 0) {
+				uni.showToast({ icon: "none", title: "打印成功" })
+			} else {
+				uni.showToast({ icon: "none", title: "打印失败" })
+			}
+		} catch (e) {
+			console.error(e)
+			uni.showToast({ icon: "none", title: "打印失败，请检查打印机" })
+		} finally {
+			reprint.printingMap[key] = false
+		}
 	}
 
 	defineExpose({
@@ -78,6 +157,7 @@
 				<uni-th class="nowrap" align="left" width="100rpx" v-if="[P.条码自配].includes(form.procedureCode)">设备数据</uni-th>
 				<uni-th class="nowrap" align="left" width="100rpx" v-if="[P.条码自配].includes(form.procedureCode)">结果</uni-th>
 				<uni-th class="nowrap" align="left" width="100rpx">时间</uni-th>
+				<uni-th class="nowrap" align="left" width="100rpx" v-if="form.backendPrint == 1">操作</uni-th>
 			</uni-tr>
 			<!-- 表格数据行 -->
 			<uni-tr v-for="item,key in resultData?.list" :key="key">
@@ -85,19 +165,27 @@
 				<uni-td class="nowrap">{{ item.barcode1 }}</uni-td>
 				<uni-td class="nowrap">{{ item.barcode2 }}</uni-td>
 				<uni-td class="nowrap">
-					<view style="text-align: left;" class="link" @click="showDetail(item.remark)">
+					<view style="text-align: left;" class="link" v-if="item.remark" @click="showDetail(item.remark)">
 						查看详情
 					</view>
+					<text v-else>-</text>
 				</uni-td>
 				<uni-td class="nowrap" v-if="[P.条码自配].includes(form.procedureCode)">{{ item.equipmentCode }}</uni-td>
 				<uni-td class="nowrap" v-if="[P.条码自配].includes(form.procedureCode)">
-					<view style="text-align: left;" class="link" @click="showDetail(item.equipmentContent)">
+					<view style="text-align: left;" class="link" v-if="item.equipmentContent"
+						@click="showDetail(item.equipmentContent)">
 						查看详情
 					</view>
+					<text v-else>-</text>
 				</uni-td>
 				<uni-td class="nowrap"
 					v-if="[P.条码自配].includes(form.procedureCode)">{{ item.result === 1 ? '合格' : '不合格' }}</uni-td>
 				<uni-td class="nowrap">{{ item.createTime }}</uni-td>
+				<uni-td class="nowrap" v-if="form.backendPrint == 1">
+					<view style="text-align: left;" class="link" v-if="item.printItems && item.printItems.length > 0"
+						@click="openReprint(item)">重打印</view>
+					<text v-else>-</text>
+				</uni-td>
 			</uni-tr>
 		</uni-table>
 
@@ -106,7 +194,29 @@
 
 		<up-popup :show="detail.visible" mode="center" @close="hideDetail" :round="10">
 			<view style="padding: 10px 15px; width: 85vw; min-height: 20vh;">
-				<view v-for="item, key in detail.content.split(';')" :key="key">{{ item }}</view>
+				<view v-for="item, key in (detail.content || '').split(';')" :key="key">{{ item }}</view>
+			</view>
+		</up-popup>
+
+		<up-popup :show="reprint.visible" mode="center" @close="closeReprint" :round="10">
+			<view style="padding: 10px 15px; width: 85vw; max-height: 65vh; overflow-y: auto;">
+				<view style="font-size: 16px; font-weight: bold; margin-bottom: 6px;">重打印</view>
+				<view style="font-size: 12px; color: #909399; margin-bottom: 10px;">
+					打印机：{{ reprint.printerName || '未选择（请先在报工页选择）' }}
+				</view>
+				<view v-for="code, idx in reprint.record?.printItems || []" :key="reprintKey(code)"
+					style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #eee;">
+					<view style="flex: 1; min-width: 0; margin-right: 10px;">
+						<view style="font-weight: bold;">{{ code.codeName || '条码' + (idx + 1) }}</view>
+						<view style="font-size: 12px; color: #606266; word-break: break-all;">{{ code.barcode }}</view>
+						<view style="font-size: 12px; color: #909399;">打印时机：{{ printTimingText(code.printTiming) }}</view>
+					</view>
+					<!-- up-button 在 H5 上宽度 100%，必须套定宽容器，否则会把左侧内容挤成一列竖排 -->
+					<view style="flex: 0 0 auto; width: 70px;">
+						<up-button size="mini" type="primary" text="打印" :loading="!!reprint.printingMap[reprintKey(code)]"
+							:disabled="!!reprint.printingMap[reprintKey(code)]" @click="reprintOne(code)"></up-button>
+					</view>
+				</view>
 			</view>
 		</up-popup>
 	</view>

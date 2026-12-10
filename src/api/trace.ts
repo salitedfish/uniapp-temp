@@ -146,6 +146,17 @@ export const codeCheckInfoApi = async (data : Obj) => {
 	})
 }
 
+// 单码校验: 扫码后打印用, 只校验这一条码自身的规则与重码(不校验关联码/上工序/额度)
+export const traceCheckOneApi = async (data : Obj) => {
+	return await uRequest.post<Return<Obj>>({
+		url: "trace/checkBarcodeOne",
+		data,
+		header: {
+			"Content-Type": "application/json",
+		}
+	})
+}
+
 // 获取工序列表
 export const getTraceProcessList = async (data : Paging & Obj) => {
 	return await uRequest.post<Return<ReturnList<Obj>>>({

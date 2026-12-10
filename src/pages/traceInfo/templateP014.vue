@@ -194,7 +194,7 @@ import { Platform } from "@/util/env"
 import { genFilePath } from "@/util/common"
 import { useThrottle, useDebounce, useRmRepeat } from "@ultra-man/noa"
 import mqtt from "mqtt/dist/mqtt.js"
-import { getEquipmentByLineDetailId, getCheckItemListApi, getTraceFilesListApi, productJobSubmit, codeCheckInfoApi, getTraceLineDetail, getTraceRealNum, getPrinterList, backendLinePrint } from "@/api/trace"
+import { getEquipmentByLineDetailId, getCheckItemListApi, getTraceFilesListApi, productJobSubmit, codeCheckInfoApi, traceCheckOneApi, getTraceLineDetail, getTraceRealNum, getPrinterList, backendLinePrint } from "@/api/trace"
 import { getWorkPlan } from "@/api/workPlan"
 import { getProductByCode } from "@/api/product"
 import { P, PK, ResultMap } from "./enum"
@@ -644,20 +644,86 @@ const printByTiming = async (timing: number, list: Objs) => {
   }
 }
 
-const codeRuleScanSuccess = async (res: string, item: Obj, index: number) => {
-  item.barCode = res
-  if (item.barCode) {
-    // 扫码后打印(printTiming=1): 先把本码交给后端, 再走原来的自动聚焦/自动提交
-    printByTiming(1, [item])
-    for (const cr of codeRules.value) {
-      if (!cr.barCode) {
-        nextTick(() => {
-          cr.inputFocus = true
-        })
-        return
-      }
+// 单码校验: 每扫完一个码都校验这一个码自身的规则与重码(不限打印场景);
+// 该码要「扫码后打印」(printTiming=1)时, 校验通过紧跟着打这一张, 不等整批扫完。
+// 返回 true = 可继续下一码/自动提交(已校验过、或接口异常都不拦);
+// false = 该码校验不通过或还没选打印机, 留在当前输入项让操作员重扫。
+const checkOneCodeAndPrint = async (item: Obj) => {
+  if (!item.barCode) return true
+  // 扫码枪 change 后 blur 会把同一个值再发一次 scanSuccess, 已校验过的值不重复校验/打印
+  if (item.checking || item.checkedBarcode == item.barCode) return true
+  const needPrint = form.value.backendPrint == 1 && item.printTiming == 1 && item.printedBarcode != item.barCode
+  // 扫码后打印是逐码即打, 没选打印机就没有「提交时补打」的机会了, 先提醒选打印机再重扫
+  if (needPrint && !printerName.value) {
+    uni.showToast({ icon: "none", title: "请先选择打印机" })
+    return false
+  }
+  item.checking = true
+  try {
+    const r = await traceCheckOneApi({
+      lineDetailId: form.value.lineDetailId,
+      productCode: form.value.productCode,
+      codeRuleId: item.codeRuleId,
+      barCode: item.barCode,
+      submitType: form.value.submitType,
+    })
+    const d = r.data || {}
+    if (d.checkCode != 1) {
+      // 与整批校验同一个红色弹窗; 取消/确认关闭后清空这个码的输入框, 让操作员重扫
+      setCustomModal({
+        visiable: true,
+        content: d.checkCodeMsg || "条码校验未通过",
+        showSlot: true,
+        success: () => {
+          clearOneBarcode(item)
+          return true
+        },
+        cancel: () => {
+          clearOneBarcode(item)
+          return true
+        },
+      })
+      return false
     }
+    item.checkedBarcode = item.barCode
+    if (needPrint) {
+      item.printedBarcode = item.barCode
+      printByTiming(1, [{ ...item }])
+    }
+    return true
+  } catch (e) {
+    // 单码校验接口失败不阻断报工: 不打印, 提交前还有整批 checkBarcode 兜底
+    console.error(e)
+    return true
+  } finally {
+    item.checking = false
+  }
+}
+
+const codeRuleScanSuccess = async (res: string, item: Obj) => {
+  item.barCode = res
+  if (!item.barCode) return
+  // 码都扫完了(本次扫的是最后一个): 直接提交, 由提交前的整批 checkBarcode 统一校验,
+  // 不再对这个码单独调用 checkBarcodeOne; 它要「扫码后打印」的, 在整批校验通过后补打
+  const allFilled = codeRules.value.every((cr: Obj) => !!cr.barCode)
+  if (allFilled) {
     submit()
+    return
+  }
+  const ok = await checkOneCodeAndPrint(item)
+  if (!ok) {
+    nextTick(() => {
+      item.inputFocus = true
+    })
+    return
+  }
+  for (const cr of codeRules.value) {
+    if (!cr.barCode) {
+      nextTick(() => {
+        cr.inputFocus = true
+      })
+      return
+    }
   }
 }
 
@@ -784,6 +850,52 @@ const preSubmit = () => {
   return true
 }
 
+// 单码校验不通过: 红色弹窗点取消/确认关掉后, 清空这一个码的输入框并重新聚焦, 让操作员重扫
+const clearOneBarcode = (cr: Obj) => {
+  cr.barCode = ""
+  // 校验/打印记录一并清掉: 同一个码值重扫时要重新走单码校验, 不能当成「已校验过」跳过
+  cr.checkedBarcode = ""
+  cr.printedBarcode = ""
+  nextTick(() => {
+    cr.inputFocus = true
+  })
+}
+
+// 整批校验不通过时, 后端会带回未通过的码位(failBarcodeTypes, 从 1 开始, 与页面输入框顺序一致);
+// 红色弹窗点取消/确认关掉后, 把这些输入项清空并聚焦第一个, 操作员只重扫有问题的码, 不用全部重来
+const clearFailedBarcodes = () => {
+  const types = (codeCheckInfo.value && codeCheckInfo.value.failBarcodeTypes) || []
+  let first: Obj | null = null
+  for (const type of types) {
+    const cr = codeRules.value[type - 1]
+    if (!cr) continue
+    cr.barCode = ""
+    // 校验/打印记录一并清掉: 同一个码值重扫时要重新走单码校验, 不能当成「已校验过」跳过
+    cr.checkedBarcode = ""
+    cr.printedBarcode = ""
+    if (!first) first = cr
+  }
+  const firstItem: Obj | null = first
+  if (firstItem) {
+    nextTick(() => {
+      firstItem.inputFocus = true
+    })
+  }
+}
+
+// 扫码后打印(printTiming=1)平时扫一个打一个; 最后一个码扫完时跳过了单码校验,
+// 它的打印在整批 checkBarcode 通过后补上(已打过的不会重复打)
+const printUnprintedTiming1 = () => {
+  const list = codeRules.value.filter((cr: Obj) => cr.printTiming == 1 && cr.barCode && cr.printedBarcode != cr.barCode)
+  if (list.length == 0) return
+  const items = list.map((cr: Obj) => ({ ...cr }))
+  for (const cr of list) {
+    cr.checkedBarcode = cr.barCode
+    cr.printedBarcode = cr.barCode
+  }
+  printByTiming(1, items)
+}
+
 const codeCheckInfoHandler = async () => {
   uni.showLoading({ mask: true, title: "条码校验中" })
   try {
@@ -805,15 +917,13 @@ const codeCheckInfoHandler = async () => {
       content: checkContent,
       showSlot: true,
       success: () => {
+        clearFailedBarcodes()
         return true
-        // if (unlockCode.value == "123") {
-        // 	unlockCode.value = null
-        // 	return true
-        // } else {
-        // 	return false
-        // }
       },
-      cancel: () => true,
+      cancel: () => {
+        clearFailedBarcodes()
+        return true
+      },
     })
     return false
   } catch (e) {
@@ -849,6 +959,9 @@ const buildCheckList = () =>
 const submit = useThrottle(async () => {
   if (!preSubmit()) return
   if (!(await codeCheckInfoHandler())) return
+  // 扫码后打印(printTiming=1)平时已在 checkOneCodeAndPrint 里逐码完成;
+  // 最后一个码扫完时跳过了单码校验, 这里补打整批校验通过但还没打过的码
+  printUnprintedTiming1()
   uni.showLoading({ mask: true, title: "提交中" })
   try {
     const params: Obj = Object.assign({}, form.value)
