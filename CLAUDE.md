@@ -63,6 +63,15 @@ H5 dev 的接口走 `vite.config.ts` 的 `^/api` proxy，后端地址只能从�
 - **附件地址口径：库里只存相对路径、展示时拼 base**：`util/common.ts` 的 **`genFileUrl(path)`**（展示，带守卫：已是 `http(s):`/`data:`/`blob:` 不拼；`/` 开头的历史值 H5 只补 origin）/ **`genFilePath(url)`**（入库），与 web 的 `fileUrl()`/`filePath()` 同口径；**不再追加 `?token2=fujianhuichuan`**（后端零消费方）。⚠️ **配对约定**：上传组件列表里存「展示地址」的，提交前必须过 `genFilePath` 还原成相对路径（`MediaUpload.vue` 那条链）；存「相对路径」的不需要转换（`TraceAttachUpload.vue` 那条链刻意如此）。
   - ⚠️ **升级顺序约束**：升级链路是「**旧 App** 读**新库**值」，所以 `app_version.url`（`util/app.ts` 的 `startUpdate` 走 `genFileUrl`）必须**先发新版 App、再清洗库里的老绝对地址**，否则老 App 拿到相对路径会下载失败。
 
+### 后端打印（打印机选择 + 打印时机）
+
+- **入口**：工序 `ld_line_detail.backend_print=1` 时，设备信息之后出现「打印机」行（只读 `up-input` + 放大镜图标唤起 `up-picker`），列表来自 `POST printer/list`。选择结果写 `uni.setStorageSync("printer", name)`，下次进页面回显；**列表里没有缓存名称时清缓存并 toast「原打印机不可用，请重新选择」**（接口失败保留缓存，不清）。
+- **提交前拦截**：`preSubmit()` 末尾 —— `backendPrint == 1`、存在 `printTiming` 为 1/2 的规则、且未选打印机 → 弹「请先选择打印机」返回 false；全部规则不打印时不打扰。
+- **打印时机完全由前端判断**（后端不读 `print_timing`、不查 `backend_print`，收到什么打什么）：
+  - 扫码后（`codeRuleScanSuccess`）：设置 `barCode` 后调 `printByTiming(1, [item])`，再走原自动聚焦/自动提交；未选打印机时静默跳过。
+  - 报工后（`submit`）：`await productJobSubmit(params)` 成功后、`refreshAfterSubmit()` 清码之前快照 `codeRules`，调 `printByTiming(2, snapshot)`。
+- `printByTiming(timing, list)` 只把 `printTiming == timing && barCode` 的条目发给 `POST ldPrintBarcode/linePrint`（JSON）；**fire-and-forget**，响应体 `failed`/`skipped` 非空时 toast 第一条 `reason`，异常 toast「打印失败，请检查打印机」——**任何打印问题都不阻断报工**。接口始终业务 status=200。
+
 ### 其它
 - **条码校验失败提示是多行文本**：后端 `MsgVO.checkCodeMsg` 回 `\n` 分隔的六行（首行「XXX校验失败」+ 段名称/位置/类型/期望值/实际值）。模板只是**原样**塞进 `setCustomModal({ content })`、不解析不拆分，**要改格式只改后端**。条码「总数」额度校验也走同一条通路，**app 侧零改动**。⚠️ **`CustomModal.vue` 的 `.content` 必须保留 `white-space: pre-wrap`**（配 `word-break: break-all`）：`{{ customModalStore.content }}` 是单个插值，没有这条样式 `\n` 会**塌成一个空格**、六行糊成一行。
 - **返工提交链路**：`reworked=1` 时出「是否返工：是/否」（`'2'`=是 / `'1'`=否）。提交落库后老 `ld_trace` 行置 `del=1`、新记录 `submit_type=2`，流水号复用老记录的（不消耗新流水号）。⚠️ **顺序约束**：`codeRuleScanSuccess()` 在条码填满时**直接调 `submit()`**，而 `submitType` 是提交那一刻才读 `form.submitType` 的 —— **工人必须先选返工再扫码**，先扫已有条码会当场被重复校验拦下、改「是」也来不及。

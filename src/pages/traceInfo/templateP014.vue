@@ -154,6 +154,19 @@
     </up-form-item> -->
   </up-form>
 
+  <!-- 打印机: 工序开了「是否后端打印」(ld_line_detail.backend_print=1) 才出现。
+       列表来自服务器 printer/list, 选择结果缓存到本地, 打印时机按条码规则的 printTiming 由前端判断 -->
+  <up-form class="common-form common-form-next" v-if="form.backendPrint == 1">
+    <up-form-item class="common-form-item" label="打印机:" borderBottom labelWidth="80" style="padding: 0">
+      <up-input v-model="printerName" placeholder="请选择打印机" class="input-item" readonly>
+        <template #suffix>
+          <uni-icons custom-prefix="custom-icon" type="icon-chaxun" size="18" :color="globalColor.primary" @click="showPrinterPicker = true"></uni-icons>
+          <up-picker :show="showPrinterPicker" :columns="[printerList]" @confirm="printerSelect" @cancel="showPrinterPicker = false"></up-picker>
+        </template>
+      </up-input>
+    </up-form-item>
+  </up-form>
+
   <view class="btn-box">
     <up-button type="primary" class="btn" shape="circle" @click="submit">确 认</up-button>
     <up-button type="primary" class="btn" shape="circle" @click="resetBarCode1A2">重 置</up-button>
@@ -181,7 +194,7 @@ import { Platform } from "@/util/env"
 import { genFilePath } from "@/util/common"
 import { useThrottle, useDebounce, useRmRepeat } from "@ultra-man/noa"
 import mqtt from "mqtt/dist/mqtt.js"
-import { getEquipmentByLineDetailId, getCheckItemListApi, getTraceFilesListApi, productJobSubmit, codeCheckInfoApi, getTraceLineDetail, getTraceRealNum } from "@/api/trace"
+import { getEquipmentByLineDetailId, getCheckItemListApi, getTraceFilesListApi, productJobSubmit, codeCheckInfoApi, getTraceLineDetail, getTraceRealNum, getPrinterList, backendLinePrint } from "@/api/trace"
 import { getWorkPlan } from "@/api/workPlan"
 import { getProductByCode } from "@/api/product"
 import { P, PK, ResultMap } from "./enum"
@@ -245,6 +258,8 @@ const oriForm = () => ({
   reworked: 0,
   // 工序是否允许上传附件(ld_line_detail.upload_file, 字符串口径与 checked 一致): 只管附件入口显不显示
   uploadFile: "",
+  // 工序是否后端打印(ld_line_detail.backend_print): 1 时显示打印机选择, 并按规则的 printTiming 触发打印
+  backendPrint: 0,
   activeNum: null as Num,
 })
 const oriCodeCheckInfo = () => ({ canSave: 0 })
@@ -278,6 +293,10 @@ const codeCheckInfo = ref<Obj>(oriCodeCheckInfo())
 const traceTableRef = ref<Obj | null>(null)
 const processList = ref<Objs>([])
 const showEquipmentPicker = ref(false)
+// 后端打印: 服务器打印机列表 + 当前选择(缓存到本地, 下次进页面回显)
+const printerList = ref<string[]>([])
+const printerName = ref("")
+const showPrinterPicker = ref(false)
 const unlockCode = ref()
 // 追溯入口(从人工报工进入)不依赖工作计划(页面 query 参数均为字符串)
 const isTrace = computed(() => props.noPlan == "1")
@@ -305,6 +324,8 @@ onMounted(async () => {
     form.value.reworked = d.reworked
     form.value.checked = d.checked || ""
     form.value.uploadFile = d.uploadFile || ""
+    form.value.backendPrint = d.backendPrint || 0
+    if (form.value.backendPrint == 1) loadPrinterList()
     if (form.value.planCode) {
       getPlanInfo()
     }
@@ -568,9 +589,66 @@ const equipmentSelect = useThrottle(async (res: { value: Objs }) => {
   form.value.equipmentName = ""
 })
 
+// 后端打印: 取服务器打印机列表; 本地缓存的名字不在列表里说明打印机已不可用, 清掉并提示
+// 请求失败时保留缓存(不因网络抖动把用户的选择清掉)
+const loadPrinterList = async () => {
+  const cached = uni.getStorageSync("printer") || ""
+  try {
+    const r = await getPrinterList()
+    printerList.value = r.data || []
+    if (cached && printerList.value.includes(cached)) {
+      printerName.value = cached
+    } else if (cached) {
+      uni.removeStorageSync("printer")
+      printerName.value = ""
+      uni.showToast({ icon: "none", title: "原打印机不可用，请重新选择" })
+    }
+  } catch (e) {
+    console.error(e)
+    printerName.value = cached
+  }
+}
+
+const printerSelect = (res: { value: string[] }) => {
+  showPrinterPicker.value = false
+  const name = res.value && res.value[0] ? String(res.value[0]) : ""
+  printerName.value = name
+  if (name) uni.setStorageSync("printer", name)
+}
+
+// 按打印时机打印: 时机判断全在前端, 只把该时机且有码值的条目交给后端;
+// fire-and-forget, 打印失败只 toast, 绝不阻断报工
+const printByTiming = async (timing: number, list: Objs) => {
+  if (form.value.backendPrint != 1 || !printerName.value) return
+  const items = list
+    .filter((item: Obj) => item.printTiming == timing && item.barCode)
+    .map((item: Obj) => ({ codeRuleId: item.codeRuleId, barcode: item.barCode }))
+  if (items.length == 0) return
+  try {
+    const r = await backendLinePrint({
+      lineDetailId: form.value.lineDetailId,
+      productCode: form.value.productCode,
+      printerName: printerName.value,
+      items,
+    })
+    // failed = 出纸/渲染失败; skipped = 缺模版/分段不匹配等配置问题 —— 都轻提示, 不阻断
+    const failed = (r && r.data && r.data.failed) || []
+    const skipped = (r && r.data && r.data.skipped) || []
+    const problem = failed[0] || skipped[0]
+    if (problem) {
+      uni.showToast({ icon: "none", title: problem.reason || "打印失败" })
+    }
+  } catch (e) {
+    console.error(e)
+    uni.showToast({ icon: "none", title: "打印失败，请检查打印机" })
+  }
+}
+
 const codeRuleScanSuccess = async (res: string, item: Obj, index: number) => {
   item.barCode = res
   if (item.barCode) {
+    // 扫码后打印(printTiming=1): 先把本码交给后端, 再走原来的自动聚焦/自动提交
+    printByTiming(1, [item])
     for (const cr of codeRules.value) {
       if (!cr.barCode) {
         nextTick(() => {
@@ -698,6 +776,11 @@ const preSubmit = () => {
       }
     }
   }
+  // 后端打印: 只有存在「扫码后/报工后」打印的规则时才要求选打印机; 全部不打印不打扰
+  if (form.value.backendPrint == 1 && !printerName.value && codeRules.value.some((r: Obj) => r.printTiming == 1 || r.printTiming == 2)) {
+    setCustomModal({ visiable: true, content: "请先选择打印机" })
+    return false
+  }
   return true
 }
 
@@ -776,6 +859,8 @@ const submit = useThrottle(async () => {
     params.barcode2 = params.barcodeList[1]?.barCode
     params.checkList = buildCheckList()
     await productJobSubmit(params)
+    // 报工后打印(printTiming=2): refreshAfterSubmit 会清掉 barCode, 先快照再触发
+    printByTiming(2, codeRules.value.map((r: Obj) => ({ ...r })))
     uni.showToast({ icon: "none", title: "提交成功" })
     await refreshAfterSubmit()
     form.value.thisNum = 1

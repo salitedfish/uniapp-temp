@@ -153,3 +153,21 @@ export const getTraceProcessList = async (data : Paging & Obj) => {
 		data
 	})
 }
+
+// 获取服务器打印机列表(报工页「是否后端打印」开启时用于选择打印机)
+export const getPrinterList = async () => {
+	return await uRequest.post<Return<Objs>>({
+		url: "printer/list"
+	})
+}
+
+// 报工后端打印: 打印时机由前端按规则判断, 只把要打的条目传后端
+export const backendLinePrint = async (data : Obj) => {
+	return await uRequest.post<Return<Obj>>({
+		url: "ldPrintBarcode/linePrint",
+		data,
+		header: {
+			"Content-Type": "application/json",
+		}
+	})
+}
