@@ -175,8 +175,49 @@
   <TraceTablePK5 ref="traceTableRef" :form="form" :codeRules="codeRules" style="margin-top: 10px"> </TraceTablePK5>
 
   <CustomModal>
-    <up-input v-model="unlockCode" placeholder="请输入验证码" class="input-item"></up-input>
+    <!-- 前工序校验未通过: 列出全部不可跳过的前工序(合格的显示合格, 未通过的显示原先提示),
+         含条码与设备参数; 其它校验失败仍保留原有输入框 -->
+    <view v-if="showPrevProcessTable" class="prev-check-scroll">
+      <view class="prev-check-table">
+        <view class="prev-check-row prev-check-head">
+          <view class="cell cell-process">工序</view>
+          <view class="cell cell-result">结果</view>
+          <view class="cell cell-barcode">条码</view>
+          <view class="cell cell-param">设备参数</view>
+        </view>
+        <view class="prev-check-row" v-for="(item, index) in prevProcessList" :key="index">
+          <view class="cell cell-process">{{ item.processName }}</view>
+          <view class="cell cell-result" :class="item.result == 1 ? 'is-pass' : 'is-fail'">
+            {{ prevResultLabel(item) }}
+          </view>
+          <view class="cell cell-barcode">
+            <template v-if="(item.result == 1 || item.result == 0) && barcodeLines(item).length">
+              <view class="barcode-line" v-for="(line, i) in barcodeLines(item)" :key="i">{{ line }}</view>
+            </template>
+            <text v-else>-</text>
+          </view>
+          <view class="cell cell-param">
+            <view v-if="item.equipmentName || item.equipmentCode" class="equip-line">
+              {{ item.equipmentName || item.equipmentCode }}
+              <text v-if="item.equipmentName && item.equipmentCode">({{ item.equipmentCode }})</text>
+            </view>
+            <view v-if="item.equipmentContent" class="param-link" @click="openEquipmentDetail(item)">查看详情</view>
+            <text v-else>-</text>
+          </view>
+        </view>
+      </view>
+    </view>
+    <up-input v-else v-model="unlockCode" placeholder="请输入验证码" class="input-item"></up-input>
   </CustomModal>
+
+  <!-- 前工序设备数据详情: 表格里只放「查看详情」, 点击弹窗展示完整内容 -->
+  <up-popup :show="equipmentDetailVisible" mode="center" @close="equipmentDetailVisible = false" :round="10">
+    <view class="equipment-detail-popup">
+      <view class="equipment-detail-title">设备数据</view>
+      <view v-if="equipmentDetail.name" class="equipment-detail-name">{{ equipmentDetail.name }}</view>
+      <view class="equipment-detail-content">{{ formatEquipmentContent(equipmentDetail.content) }}</view>
+    </view>
+  </up-popup>
 </template>
 
 <script lang="ts" setup>
@@ -290,6 +331,47 @@ const checkProgress = computed(() =>
 )
 const failureModSelected = ref<Objs>([])
 const codeCheckInfo = ref<Obj>(oriCodeCheckInfo())
+// 前工序校验未通过时弹窗展示前工序表格(用后端 prevProcessList); 其它校验失败不展示
+const showPrevProcessTable = ref(false)
+const prevProcessList = computed<Objs>(() => {
+  const data = codeCheckInfo.value || {}
+  return data.prevProcessList || []
+})
+// 前工序表格里「设备数据」的查看详情弹窗
+const equipmentDetailVisible = ref(false)
+const equipmentDetail = ref<Obj>({ name: "", content: "" })
+const openEquipmentDetail = (item: Obj) => {
+  const name = item.equipmentName && item.equipmentCode
+    ? `${item.equipmentName}(${item.equipmentCode})`
+    : (item.equipmentName || item.equipmentCode || "")
+  equipmentDetail.value = { name, content: item.equipmentContent || "" }
+  equipmentDetailVisible.value = true
+}
+// 前工序条码列: 每条按「条码名称:条码值」一行; 后端没给名称(兜底关联码)时只显示码值; 老接口无 barcodeDetails 时回落 barcodes
+const barcodeLines = (item: Obj) => {
+  const lines: string[] = []
+  if (item.barcodeDetails && item.barcodeDetails.length) {
+    for (const detail of item.barcodeDetails) {
+      if (!detail || !detail.barcode) continue
+      lines.push(detail.barcodeName ? `${detail.barcodeName}:${detail.barcode}` : String(detail.barcode))
+    }
+    return lines
+  }
+  if (item.barcodes && item.barcodes.length) {
+    for (const code of item.barcodes) {
+      if (code) lines.push(String(code))
+    }
+  }
+  return lines
+}
+// 前工序结果列统一显示简洁标签, 不展示长提示; 详细原因仍在弹窗顶部 checkCodeMsg
+const prevResultLabel = (item: Obj) => {
+  if (item.result == 1) return "合格"
+  if (item.result == 0) return "不合格"
+  if (item.result == -1) return "无数据"
+  if (item.result == -2) return "配置异常"
+  return item.message || "未通过"
+}
 const traceTableRef = ref<Obj | null>(null)
 const processList = ref<Objs>([])
 const showEquipmentPicker = ref(false)
@@ -670,6 +752,7 @@ const checkOneCodeAndPrint = async (item: Obj) => {
     const d = r.data || {}
     if (d.checkCode != 1) {
       // 与整批校验同一个红色弹窗; 取消/确认关闭后清空这个码的输入框, 让操作员重扫
+      showPrevProcessTable.value = false
       setCustomModal({
         visiable: true,
         content: d.checkCodeMsg || "条码校验未通过",
@@ -863,6 +946,20 @@ const clearOneBarcode = (cr: Obj) => {
 
 // 整批校验不通过时, 后端会带回未通过的码位(failBarcodeTypes, 从 1 开始, 与页面输入框顺序一致);
 // 红色弹窗点取消/确认关掉后, 把这些输入项清空并聚焦第一个, 操作员只重扫有问题的码, 不用全部重来
+// 前工序校验弹窗里的设备参数: 是 JSON 对象/数组就缩进展示, 普通串原样展示
+const formatEquipmentContent = (text: string) => {
+  if (!text) return ""
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed != null && typeof parsed == "object") {
+      return JSON.stringify(parsed, null, 2)
+    }
+  } catch (e) {
+    // 非 JSON 文本按原文展示
+  }
+  return text
+}
+
 const clearFailedBarcodes = () => {
   const types = (codeCheckInfo.value && codeCheckInfo.value.failBarcodeTypes) || []
   let first: Obj | null = null
@@ -898,12 +995,16 @@ const printUnprintedTiming1 = () => {
 
 const codeCheckInfoHandler = async () => {
   uni.showLoading({ mask: true, title: "条码校验中" })
+  showPrevProcessTable.value = false
+  equipmentDetailVisible.value = false
   try {
     const r = await codeCheckInfoApi({ ...form.value, barcodeList: codeRules.value })
     codeCheckInfo.value = r.data || oriCodeCheckInfo()
     if (r.data && r.data.canSave === 1) return true
     // prevResult: 1 合格 / 0 不合格 / -1 无数据(上工序没报过这个条码) —— -1 不能被 !prevResult 吃掉, 否则弹窗内容为空
     const checkData = r.data || {}
+    // 前工序校验跑了(prevProcessList 非空)就展示前工序表格: 合格/未通过逐个列出, 含条码与设备参数
+    showPrevProcessTable.value = (checkData.prevProcessList || []).length > 0
     let checkContent = checkData.checkCodeMsg
     if (!checkContent) {
       if (checkData.prevCheck == 1 && checkData.prevResult != 1) {
@@ -1127,5 +1228,99 @@ const submit = useThrottle(async () => {
   .result-radio + .result-radio {
     margin-left: 12px;
   }
+}
+// 校验弹窗里的前工序明细表: 工序 / 结果 / 条码 / 设备参数四列。
+// 列宽有最小基准不跟着窄屏压缩, 放不下时横向滚动(自适应宽屏富余宽度由各列按 grow 分摊)
+.prev-check-scroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+.prev-check-table {
+  width: 100%;
+  min-width: 860rpx;
+  margin: 10rpx 0;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 8rpx;
+  font-size: 22rpx;
+  line-height: 1.4;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.prev-check-row {
+  display: flex;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.3);
+  &:last-child {
+    border-bottom: none;
+  }
+}
+.prev-check-head {
+  font-weight: bold;
+  background-color: rgba(255, 255, 255, 0.15);
+}
+.cell {
+  padding: 8rpx 10rpx;
+  box-sizing: border-box;
+  word-break: break-all;
+  & + .cell {
+    border-left: 1px solid rgba(255, 255, 255, 0.3);
+  }
+}
+// flex-shrink 固定为 0: 窄屏不压缩, 保持基准宽度靠外层横向滚动; flex-grow 让宽屏均分富余宽度
+.cell-process {
+  flex: 1.1 0 170rpx;
+}
+.cell-result {
+  flex: 0.7 0 110rpx;
+  white-space: pre-wrap;
+}
+.cell-barcode {
+  flex: 2.2 0 340rpx;
+}
+.cell-param {
+  flex: 1.6 0 240rpx;
+}
+.is-pass {
+  font-weight: bold;
+}
+.is-fail {
+  font-weight: bold;
+  color: #ffe58f;
+}
+.barcode-line {
+  word-break: break-all;
+}
+.equip-line {
+  margin-bottom: 4rpx;
+  opacity: 0.9;
+}
+.param-link {
+  text-decoration: underline;
+  font-weight: bold;
+}
+.equipment-detail-popup {
+  width: 85vw;
+  padding: 20rpx 24rpx;
+  box-sizing: border-box;
+}
+.equipment-detail-title {
+  font-size: 34rpx;
+  font-weight: bold;
+  text-align: center;
+  margin-bottom: 12rpx;
+}
+.equipment-detail-name {
+  font-size: 26rpx;
+  color: #606266;
+  margin-bottom: 10rpx;
+}
+.equipment-detail-content {
+  font-size: 26rpx;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 55vh;
+  overflow-y: auto;
 }
 </style>

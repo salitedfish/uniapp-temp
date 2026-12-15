@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-DigitalPlatform_app 移动端/App 指南。通用项目信息见根目录 [CLAUDE.md](../CLAUDE.md)。
+DigitalPlatform_app 移动端/App 指南。通用项目信息见根目录 [AGENTS.md](../AGENTS.md)。
 
 ## 技术栈
 
@@ -73,10 +73,11 @@ H5 dev 的接口走 `vite.config.ts` 的 `^/api` proxy，后端地址只能从�
   - 扫码后打印（`printTiming=1`）：单码校验通过后 `printByTiming(1, [该码])` **只打这一张**，不等整批扫完。没选打印机时提示先选；接口异常不阻断报工、只是不打印。同一码值的 `change`/`blur` 重复触发用 `checkedBarcode`/`printedBarcode` + `checking` 去重。
   - 报工后（`submit`）：`await productJobSubmit(params)` 成功后、`refreshAfterSubmit()` 清码之前快照 `codeRules`，调 `printByTiming(2, snapshot)`。
 - **整批校验弹窗关闭后清空问题码**：`trace/checkBarcode` 不通过时回 `failBarcodeTypes`（从 1 开始，对应页面输入框顺序），`setCustomModal` 的 **取消/确认都调 `clearFailedBarcodes()`**：清空这些输入项的 `barCode`（连 `checkedBarcode`/`printedBarcode` 一起清，避免同值重扫被去重跳过），并聚焦第一个。操作员只重扫有问题的码，不用全部重来。额度/关联码/上工序这类整批失败不带码位，不清空。
+- **前工序明细表格**：整批校验因前工序未通过时，弹窗除了顶部原提示 `checkCodeMsg`，还在 `CustomModal` 插槽里用 `.prev-check-table`（flex 多行，不用 HTML `<table>`）列出 `prevProcessList` 全部前工序：表头 工序 / 结果 / 条码 / 设备参数；结果列由 `prevResultLabel` 统一显示简洁标签（1 合格 / 0 不合格 / -1 无数据 / -2 配置异常，`is-pass` / `is-fail` 区分），详细原因只在弹窗顶部 `checkCodeMsg`；无数据/配置异常时条码列与设备参数列显示「-」（后端此时 `barcodes`/`barcodeDetails` 为空列表），正常行条码列**全部条码逐行显示**，每条按 `条码名称:条码值`（`barcodeLines(item)` 读后端 `barcodeDetails` 的 `barcodeName:barcode`，无码名只显示码值；老接口无 `barcodeDetails` 时回落 `barcodes`），设备参数展示 `equipmentName(equipmentCode)` + 「查看详情」链接（`.param-link`），**不直接在表格里显示 `equipmentContent`**；点击「查看详情」打开居中 `up-popup`（内容节点 `.equipment-detail-popup`，uview 默认层叠在 `CustomModal` 之上）：标题「设备数据」+ 设备名 + 经 `formatEquipmentContent` 格式化的 `equipmentContent`（JSON 对象/数组缩进、原样文本保留，内容限高 `55vh` 内滚），点遮罩关闭；`equipmentContent` 为空时只显示设备名（或 `-`）。只有 `prevProcessList` 非空才显示表格（`showPrevProcessTable`），单码校验失败与其它校验失败仍显示原有验证码输入框；弹窗重置/重新校验时同步关闭设备数据弹窗；表格外面包一层 `.prev-check-scroll`（`overflow-x: auto`）做横向滚动，`.prev-check-table` `width: 100%; min-width: 860rpx`，四列用 `flex: <grow> 0 <基准 rpx>`（`flex-shrink: 0`，基准 170/110/340/240rpx）：宽屏按 grow 分摊富余宽度铺满，窄屏列宽不被压缩、整表横向滚动；`CustomModal.vue` 的 `.slot-content` 限高 `50vh` 可滚动，避免表格把底部按钮顶出屏幕。
 - `printByTiming(timing, list)` 只把 `printTiming == timing && barCode` 的条目发给 `POST ldPrintBarcode/linePrint`（JSON）；**fire-and-forget**，响应体 `failed`/`skipped` 非空时 toast 第一条 `reason`，异常 toast「打印失败，请检查打印机」——**任何打印问题都不阻断报工**。接口始终业务 status=200。
 
 ### 其它
-- **条码校验失败提示是多行文本**：后端 `MsgVO.checkCodeMsg` 回 `\n` 分隔的六行（首行「XXX校验失败」+ 段名称/位置/类型/期望值/实际值）。模板只是**原样**塞进 `setCustomModal({ content })`、不解析不拆分，**要改格式只改后端**。条码「总数」额度校验也走同一条通路，**app 侧零改动**。⚠️ **`CustomModal.vue` 的 `.content` 必须保留 `white-space: pre-wrap`**（配 `word-break: break-all`）：`{{ customModalStore.content }}` 是单个插值，没有这条样式 `\n` 会**塌成一个空格**、六行糊成一行。
+- **条码校验失败提示是多行文本**：后端 `MsgVO.checkCodeMsg` 回 `\n` 分隔的六行（首行「XXX校验失败」+ 段名称/位置/类型/期望值/实际值）。模板只是**原样**塞进 `setCustomModal({ content })`、不解析不拆分，**要改格式只改后端**。条码「总数」额度校验也走同一条通路，**app 侧零改动**。⚠️ **`CustomModal.vue` 的 `.content` 必须保留 `white-space: pre-wrap`**（配 `word-break: break-all`）：`{{ customModalStore.content }}` 是单个插值，没有这条样式 `\n` 会**塌成一个空格**、六行糊成一行。⚠️ **`CustomModal.vue` 的 `.slot-content` 保留 `max-height: 50vh; overflow-y: auto`**：前工序明细表等插槽内容过长时在内部滚动，不把底部取消/确认按钮顶出屏幕。
 - **返工提交链路**：`reworked=1` 时出「是否返工：是/否」（`'2'`=是 / `'1'`=否）。提交落库后老 `ld_trace` 行置 `del=1`、新记录 `submit_type=2`，流水号复用老记录的（不消耗新流水号）。⚠️ **顺序约束**：`codeRuleScanSuccess()` 在条码填满时**直接调 `submit()`**，而 `submitType` 是提交那一刻才读 `form.submitType` 的 —— **工人必须先选返工再扫码**，先扫已有条码会当场被重复校验拦下、改「是」也来不及。
 
 ## 关键坑

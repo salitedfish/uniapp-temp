@@ -6,7 +6,7 @@
 			<view class="content">
 				{{ customModalStore.content }}
 			</view>
-			<div v-show="customModalStore.showSlot">
+			<div v-show="customModalStore.showSlot" class="slot-content">
 				<slot>
 
 				</slot>
@@ -94,6 +94,14 @@
 			/* 条码规则校验失败提示为多行文本(段名称/位置/类型/期望值/实际值), 保留 \n 换行 */
 			white-space: pre-wrap;
 			word-break: break-all;
+		}
+
+		/* 插槽内容(前工序明细表等): 限高可滚动, 不把底部按钮顶出屏幕 */
+		.slot-content {
+			padding: 10rpx 30rpx;
+			max-height: 50vh;
+			overflow-y: auto;
+			box-sizing: border-box;
 		}
 
 		.btn-box {
