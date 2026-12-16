@@ -9,25 +9,18 @@
 	import { setCustomModal } from "@/store/customModal"
 	import { printBoxQrs } from "./util"
 
-	// 同一个条码扫第二次时，从缓存里带出上次的数量
-	const QTY_CACHE_KEY = "boxCodeQtyCache"
-
+	// 扫码输入值；数量不再手填，由后端按零件档案里的每箱数量生成
 	const barcode = ref("")
-	const qtyShow = ref(false)
-	const qty = ref("")
-	// 打码数量：一次生成几张箱码，每次扫码默认 1
-	const printCount = ref("1")
-	const currentBarcode = ref("")
-	// 本次已生成、待确认打码的箱码
-	const pendingCodes = ref<string[]>([])
-	const printing = ref(false)
-	const generating = ref(false)
+	// 生成/打印中禁止重复扫码
+	const busy = ref(false)
 	const historyList = ref<BoxCodeRecord[]>([])
 	const historyLoading = ref(false)
 	// 打码记录行内打印状态，按记录 id 独立控制
 	const rowPrinting = ref<Record<string, boolean>>({})
 	// 蓝牙重连组件：进页面时自动重连上次使用的打印机
 	const autoConnectBlueTooth = ref<InstanceType<typeof AutoConnectBlueTooth> | null>(null)
+	// 扫码输入框引用：每次扫码处理完把焦点定回这里
+	const scanRef = ref<InstanceType<typeof UpInputScan> | null>(null)
 
 	// 当天本人生成的箱码，进页面时查一次，生成成功后重查
 	const loadHistory = async () => {
@@ -60,59 +53,39 @@
 		autoConnectBlueTooth.value?.checkBlueTooth()
 	})
 
-	// 扫码/扫码枪结果：带出缓存数量并打开数量弹窗
-	const openQty = (code : string) => {
+	// 扫码：后端校验零件档案并按档案每箱数量生成 1 张箱码 → 直接打印 → 焦点回到扫码框
+	const onScan = async (code : string) => {
 		const value = (code || "").trim()
+		barcode.value = ""
 		if (!value) return
-		currentBarcode.value = value
-		barcode.value = value
-		const cache = uni.getStorageSync(QTY_CACHE_KEY) || {}
-		qty.value = cache[value] ? String(cache[value]) : ""
-		printCount.value = "1"
-		qtyShow.value = true
-	}
-
-	// 确定数量：按打码数量一次发多个流水号，成功后展示全部待打码的码
-	const confirmQty = async () => {
-		const num = Number(qty.value)
-		if (!qty.value || !Number.isInteger(num) || num <= 0) {
-			setCustomModal({ visiable: true, content: "请输入正确的数量" })
-			return
-		}
-		const count = Number(printCount.value)
-		if (!printCount.value || !Number.isInteger(count) || count <= 0) {
-			setCustomModal({ visiable: true, content: "请输入正确的打码数量" })
-			return
-		}
-		if (count > 100) {
-			setCustomModal({ visiable: true, content: "打码数量不能超过100" })
+		if (busy.value) {
+			scanRef.value?.focus()
 			return
 		}
 		try {
-			generating.value = true
+			busy.value = true
+			// 后端 batchGenerate 校验零件档案并按档案每箱数量发码，不存在或未配置每箱数量直接报错不发码
 			const res = await batchGenerateBoxCodesApi({
-				barcode: currentBarcode.value,
-				quantity: num,
-				printCount: count
+				barcode: value,
+				printCount: 1
 			})
-			const cache = uni.getStorageSync(QTY_CACHE_KEY) || {}
-			cache[currentBarcode.value] = num
-			uni.setStorageSync(QTY_CACHE_KEY, cache)
-			pendingCodes.value = res.data || []
-			qtyShow.value = false
-			barcode.value = ""
+			const codes = res.data || []
+			if (!codes.length) {
+				setCustomModal({ visiable: true, content: "箱码生成失败" })
+				return
+			}
 			await loadHistory()
+			const ok = await printBoxQrs(codes)
+			if (ok) {
+				await markPrinted(codes)
+			}
 		} catch (err) {
-			// 接口异常已由请求封装统一弹窗
+			// 接口异常（如零件档案中不存在该条码）已由请求封装统一弹窗
 			console.log(err)
 		} finally {
-			generating.value = false
+			busy.value = false
+			scanRef.value?.focus()
 		}
-	}
-
-	// 生成中不允许关闭数量弹窗，避免请求回来后弹窗状态错位
-	const closeQty = () => {
-		if (!generating.value) qtyShow.value = false
 	}
 
 	// 打印成功后同步「已打印」状态：后端落库，本地记录直接改，不整页重查
@@ -126,24 +99,6 @@
 		} catch (err) {
 			// 状态同步失败不影响打印结果，接口异常已由请求封装统一弹窗
 			console.log(err)
-		}
-	}
-
-	// 确认打码：按顺序打出页面上展示的全部码，打印指令发出后清空
-	const printAll = async () => {
-		if (!pendingCodes.value.length || printing.value) return
-		try {
-			printing.value = true
-			const ok = await printBoxQrs(pendingCodes.value)
-			if (ok) {
-				await markPrinted(pendingCodes.value)
-				pendingCodes.value = []
-			}
-		} catch (err) {
-			console.log(err)
-			setCustomModal({ visiable: true, content: "打印失败" })
-		} finally {
-			printing.value = false
 		}
 	}
 
@@ -178,7 +133,7 @@
 				<view class="hero-mark">箱</view>
 				<view class="hero-text">
 					<text class="hero-title">箱码生成</text>
-					<text class="hero-desc">扫描零件条码，输入数量，生成箱码并打印</text>
+					<text class="hero-desc">扫描条码，按零件档案每箱数量自动生成并打印箱码</text>
 				</view>
 			</view>
 			<view class="hero-steps">
@@ -189,52 +144,32 @@
 				<view class="hero-step-line"></view>
 				<view class="hero-step">
 					<text class="hero-step-no">2</text>
-					<text class="hero-step-text">填数量</text>
+					<text class="hero-step-text">取每箱数量</text>
 				</view>
 				<view class="hero-step-line"></view>
 				<view class="hero-step">
 					<text class="hero-step-no">3</text>
-					<text class="hero-step-text">生成打印</text>
+					<text class="hero-step-text">自动打印</text>
 				</view>
 			</view>
 		</view>
 
-		<!-- 扫描区 -->
+		<!-- 扫描区：扫一个码按档案每箱数量直接生成并打印 -->
 		<view class="scan-card">
-			<view class="card-head">
-				<view class="head-left">
-					<text class="card-title">扫描条码</text>
-					<text class="card-sub">扫码后输入数量</text>
-				</view>
-				<text class="required-tag">必填</text>
-			</view>
-			<view class="scan-box">
-				<up-input-scan v-model="barcode" @scanSuccess="openQty" placeholder="请扫描条码或二维码" clearable
-					class="input-item" focus></up-input-scan>
-			</view>
-			<view class="scan-tip">支持扫码枪和摄像头；同一根条码再次扫描会自动带出上次数量</view>
-		</view>
-
-		<!-- 生成结果：本次待打码的全部箱码 -->
-		<view v-if="pendingCodes.length" class="result-card">
-			<view class="result-head">
-				<view class="result-icon">✓</view>
-				<view class="result-head-text">
-					<text class="result-title">已生成 {{ pendingCodes.length }} 张箱码</text>
-					<text class="result-sub">确认后一次打出全部，打印后自动清空</text>
-				</view>
-			</view>
-			<view class="code-list">
-				<view v-for="(code, codeIndex) in pendingCodes" :key="codeIndex" class="code-item">
-					<text class="code-index">{{ codeIndex + 1 }}</text>
-					<view class="qr-frame code-qr">
-						<w-qrcode :options="{ code, size: 140 }"></w-qrcode>
+			<view class="scan-field">
+				<view class="card-head">
+					<view class="head-left">
+						<text class="card-title">扫描条码</text>
+						<text class="card-sub">扫完自动校验并打印</text>
 					</view>
-					<text class="code-value">{{ code }}</text>
+					<text class="required-tag">必填</text>
+				</view>
+				<view class="scan-box">
+					<up-input-scan ref="scanRef" key="barcodeScan" v-model="barcode" @scanSuccess="onScan"
+						placeholder="请扫描条码或二维码" clearable class="input-item" focus></up-input-scan>
 				</view>
 			</view>
-			<up-button type="primary" text="确认打码" class="print-btn" shape="circle" :loading="printing"
-				:disabled="printing" @click="printAll"></up-button>
+			<view class="scan-tip">支持扫码枪和摄像头；扫码后校验零件档案并按档案里的每箱数量自动生成、打印箱码，打印完成焦点回到扫码框</view>
 		</view>
 
 		<!-- 当天记录 -->
@@ -278,34 +213,6 @@
 				<text class="empty-sub">扫描条码生成第一张箱码</text>
 			</view>
 		</view>
-
-		<!-- 数量弹窗 -->
-		<up-popup :show="qtyShow" mode="center" :round="10" @close="closeQty">
-			<view class="qty-popup">
-				<view class="qty-head">
-					<text class="qty-title">输入数量</text>
-					<text class="qty-close" @click="closeQty">×</text>
-				</view>
-				<view class="qty-barcode">{{ currentBarcode }}</view>
-				<view class="qty-input-wrap">
-					<text class="qty-label">数量</text>
-					<up-input v-model="qty" type="number" placeholder="请输入数量" clearable class="input-item" focus
-						border="surround" :disabled="generating"></up-input>
-				</view>
-				<view class="qty-input-wrap">
-					<text class="qty-label">打码数量</text>
-					<up-input v-model="printCount" type="number" placeholder="默认 1" clearable class="input-item"
-						border="surround" :disabled="generating"></up-input>
-				</view>
-				<view class="qty-btns">
-					<up-button type="info" text="取消" size="small" shape="circle" plain style="flex: 1"
-						:disabled="generating" @click="closeQty"></up-button>
-					<up-button type="primary" text="确定生成" size="small" shape="circle"
-						style="flex: 1; margin-left: 20rpx" :loading="generating" :disabled="generating"
-						@click="confirmQty"></up-button>
-				</view>
-			</view>
-		</up-popup>
 
 		<!-- 全局异常提示（红色、点确认关闭） -->
 		<CustomModal></CustomModal>
@@ -414,7 +321,6 @@
 
 	/* 卡片通用 */
 	.scan-card,
-	.result-card,
 	.history-card {
 		margin-top: 20rpx;
 		padding: 28rpx;
@@ -457,6 +363,10 @@
 		font-size: 20rpx;
 	}
 
+	.scan-field {
+		margin-top: 0;
+	}
+
 	.scan-box {
 		padding: 4rpx 18rpx;
 		border: 2rpx solid #c6e2ff;
@@ -474,105 +384,6 @@
 		color: #909399;
 		font-size: 22rpx;
 		line-height: 1.5;
-	}
-
-	/* 生成结果 */
-	.result-head {
-		display: flex;
-		align-items: center;
-	}
-
-	.result-icon {
-		flex-shrink: 0;
-		width: 64rpx;
-		height: 64rpx;
-		line-height: 64rpx;
-		text-align: center;
-		border-radius: 50%;
-		background-color: #e8f5e9;
-		color: #2e9e4f;
-		font-size: 36rpx;
-		font-weight: bold;
-	}
-
-	.result-head-text {
-		display: flex;
-		flex-direction: column;
-		margin-left: 18rpx;
-	}
-
-	.result-title {
-		color: #2e9e4f;
-		font-size: 32rpx;
-		font-weight: bold;
-	}
-
-	.result-sub {
-		margin-top: 4rpx;
-		color: #909399;
-		font-size: 22rpx;
-	}
-
-	.qr-frame {
-		display: flex;
-		justify-content: center;
-		margin-top: 24rpx;
-		padding: 18rpx;
-		border: 1rpx solid #ebeef5;
-		border-radius: 16rpx;
-		background-color: #ffffff;
-	}
-
-	.code-list {
-		margin-top: 8rpx;
-	}
-
-	.code-item {
-		display: flex;
-		align-items: center;
-		padding: 16rpx 0;
-		border-top: 1rpx solid #f2f3f5;
-	}
-
-	.code-item:first-child {
-		border-top: none;
-		padding-top: 20rpx;
-	}
-
-	.code-index {
-		flex-shrink: 0;
-		width: 40rpx;
-		height: 40rpx;
-		line-height: 40rpx;
-		margin-right: 16rpx;
-		text-align: center;
-		border-radius: 50%;
-		background-color: #f4f7ff;
-		color: #2979ff;
-		font-size: 22rpx;
-		font-weight: bold;
-	}
-
-	.code-qr {
-		flex-shrink: 0;
-		margin-top: 0;
-		padding: 8rpx;
-	}
-
-	.code-value {
-		flex: 1;
-		min-width: 0;
-		margin-left: 18rpx;
-		color: #303133;
-		font-size: 24rpx;
-		font-weight: bold;
-		line-height: 1.4;
-		word-break: break-all;
-	}
-
-	.print-btn {
-		width: 100%;
-		margin-top: 24rpx;
 	}
 
 	/* 当天记录 */
@@ -728,55 +539,4 @@
 		font-size: 22rpx;
 	}
 
-	/* 数量弹窗 */
-	.qty-popup {
-		width: 80vw;
-		padding: 32rpx;
-	}
-
-	.qty-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
-
-	.qty-title {
-		color: #303133;
-		font-size: 34rpx;
-		font-weight: bold;
-	}
-
-	.qty-close {
-		padding: 0 8rpx;
-		color: #c0c4cc;
-		font-size: 44rpx;
-		line-height: 1;
-	}
-
-	.qty-barcode {
-		margin-top: 20rpx;
-		padding: 14rpx 16rpx;
-		border-radius: 10rpx;
-		background-color: #f7f8fa;
-		color: #606266;
-		font-size: 22rpx;
-		line-height: 1.5;
-		word-break: break-all;
-	}
-
-	.qty-input-wrap {
-		margin-top: 20rpx;
-	}
-
-	.qty-label {
-		display: block;
-		margin-bottom: 10rpx;
-		color: #606266;
-		font-size: 24rpx;
-	}
-
-	.qty-btns {
-		display: flex;
-		margin-top: 28rpx;
-	}
 </style>

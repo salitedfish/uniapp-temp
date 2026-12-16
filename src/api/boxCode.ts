@@ -12,16 +12,16 @@ export type BoxCodeRecord = {
 	createTime : string;
 }
 
-// 生成箱码值：后端发流水号，返回「条码值,数量,日期,流水号」
-export const generateBoxCodeApi = async (data : { barcode : string; quantity : number }) => {
+// 生成箱码值：后端按零件档案每箱数量发流水号，返回「条码值,数量,日期,流水号」
+export const generateBoxCodeApi = async (data : { barcode : string }) => {
 	return await uRequest.post<Return<string>>({
 		url: "boxCode/generate",
 		data
 	})
 }
 
-// 批量生成箱码值：一次发「打码数量」个流水号，返回对应数量的箱码
-export const batchGenerateBoxCodesApi = async (data : { barcode : string; quantity : number; printCount : number }) => {
+// 批量生成箱码值：一次发「打码数量」个流水号，数量取零件档案每箱数量，返回对应数量的箱码
+export const batchGenerateBoxCodesApi = async (data : { barcode : string; printCount : number }) => {
 	return await uRequest.post<Return<string[]>>({
 		url: "boxCode/batchGenerate",
 		data

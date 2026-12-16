@@ -342,6 +342,11 @@
 			setCustomModal({ visiable: true, content: "请先扫码" })
 			return
 		}
+		// 存在差异项（缺件 / 多件 / 装箱单外）不允许提交校验
+		if (!pass.value || diffCount.value > 0 || diffRowCount.value > 0) {
+			setCustomModal({ visiable: true, content: "存在差异项，不允许提交校验" })
+			return
+		}
 		const confirmed = await confirmAction(
 			"确认提交",
 			"提交后将生成校验记录并进入审核，扫码内容不能再修改。是否确认提交？",
@@ -467,7 +472,7 @@
 					<text class="step-no">3</text>
 					<view class="step-main">
 						<text class="step-title">提交校验</text>
-						<text class="step-desc">按每种零件的总数量核对，结果保存到 web 校验记录</text>
+						<text class="step-desc">按每种零件的总数量核对，无差异项才能提交，结果保存到 web 校验记录</text>
 					</view>
 				</view>
 			</view>
@@ -480,6 +485,7 @@
 				<view class="rule-item">同一托码 / 箱码不能重复扫描</view>
 				<view class="rule-item">扫过托码后，不能再扫该托下的箱码；先扫箱码再扫托码可以</view>
 				<view class="rule-item">扫到装箱单外的零件不允许添加；超出应装数量会先弹窗确认</view>
+				<view class="rule-item">存在差异项（缺件 / 多件 / 装箱单外）不允许提交校验</view>
 			</view>
 		</template>
 
