@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-DigitalPlatform_app 移动端/App 指南。通用项目信息见根目录 [CLAUDE.md](../CLAUDE.md)。
+DigitalPlatform_app 移动端/App 指南。通用项目信息见根目录 [AGENTS.md](../AGENTS.md)。
 
 ## 技术栈
 
@@ -44,7 +44,7 @@ H5 dev 的接口走 `vite.config.ts` 的 `^/api` proxy，后端地址只能从�
 - **超量确认**：每个码先 `snapshotPreview()` 存档、再追加进 `scanCodes` 并整单重发预览；`collectOverAnomalies()` 只对**本次新引入或已扫数量继续增加**的 status 3（超应装）弹 `uni.showModal`「确认添加」。已经超量后再扫正常码不重复弹；`取消` 用 `restorePreview()` 直接回滚本地快照（不再发请求，避免界面闪出刚扫的码），`继续添加` 保留本次码。文案「超出应装数量：… 应装/已扫，是否继续添加该码？」。
 - **再次校验闸门**：该装箱单最新一条**非保存**校验记录待审核或已审核通过时，扫 TO # 的 `preview` 直接被后端拒绝（业务异常经请求封装弹出「该装箱单最新校验记录待审核，不能再次校验.」/「…已审核通过，不能再次校验.」），`record` 保持为空、页面停在初始步骤；每次扫码与提交都走同一闸门。**最新一条是「保存」暂存记录时不拦**（后端取 `check_result <> 2` 的最新记录判定），可继续扫码、继续保存或提交；只有审核不通过、只有保存记录或从未校验过才能校验。
 - **保存（暂存）**：确认后调 `POST /ldPackingListCheck/save`（JSON `{toNo, codes[]}`）落一条 `check_result = 2` 的校验记录（主表 + 码明细 + 差异明细，口径与提交同一套 `compute`），成功 toast「保存成功」后调 `resetAll()` **回到扫装箱单（TO #）的初始页**，可反复保存（每次都新增一条保存记录）；如需继续扫同一张单，重扫 TO # 会由 `savedCodes` 带出上次的码。**保存记录**：`audit_result` 恒 0、不可审核；不阻塞该装箱单的编辑/删除，也不参与「已校验」占用口径；web 列表/校验记录弹窗显示「保存 / 不可审核」。再次扫该 TO # 时 `preview` 从**最新一条是保存记录**中带出 `savedCodes`，页面自动填入「已扫码」并重算预览，toast「已带出上次保存的 N 个码」；若带出的码已不可用（如已被别的装箱单校验），退回空扫码现场。
-- **提交**：调 `POST /ldPackingListCheck/submit`，成功后**先 `resetAll()` 回到扫装箱单（TO #）的初始页**（清空单据/扫码/结果，`toNoInput`、`codeInput` 一起清空），再 `uni.showModal` 弹「通过，记录已保存」/「存在差异，记录已保存」，结果弹窗叠在已重置的页面上，关掉即可直接扫下一张；**不是** `navigateBack`/`history.back()` 回首页。页面**没有**提交后的结果横幅或锁定态（无 `submitted` 标记），底部工具栏 `v-if="record"` 只随是否有单据切换；提交成功后再点提交会被后端再次校验闸门拦。换单走单据卡右上「换单」`resetAll()`。API 封装 `api/packingListCheck.ts`（两个接口都带 `Content-Type: application/json`）。口径与错误文案同 api CLAUDE.md「装箱单校验」。
+- **提交**：调 `POST /ldPackingListCheck/submit`，成功后**先 `resetAll()` 回到扫装箱单（TO #）的初始页**（清空单据/扫码/结果，`toNoInput`、`codeInput` 一起清空），再 `uni.showModal` 弹「通过，记录已保存」/「存在差异，记录已保存」，结果弹窗叠在已重置的页面上，关掉即可直接扫下一张；**不是** `navigateBack`/`history.back()` 回首页。页面**没有**提交后的结果横幅或锁定态（无 `submitted` 标记），底部工具栏 `v-if="record"` 只随是否有单据切换；提交成功后再点提交会被后端再次校验闸门拦。换单走单据卡右上「换单」`resetAll()`。API 封装 `api/packingListCheck.ts`（两个接口都带 `Content-Type: application/json`）。口径与错误文案同 api AGENTS.md「装箱单校验」。
 - **首页右上角抽屉：检查更新 + 退出登陆**（`pages/home/index.vue`，`up-popup mode="right"`，宽约视口 72% / 封顶 320px，与报工页右侧栏同一观感）。右上角仍是关机图标 `icon-guanji`，语义已从「退出」变成「打开更多菜单」，刻意没换图标。
   - **「检查更新」只在 App 端渲染**（`v-if="Platform.isApp()"`）—— 更新走 `plus.downloader` + `plus.runtime.install`，H5/钉钉/微信没有 `plus`，**H5 上抽屉里只有「退出登陆」，这是预期不是漏做**。**启动页 `pages/blank/index.vue`（`pages.json` 第一页）里没有 `versionCheck`**：更新只由这个按钮手动触发。**别在 blank 页加回来**，两处都查会重复弹升级弹窗。
   - **「退出登陆」没有二次确认**（抽屉本身就是那一步确认），走 `useLogout()` 的 `logout()` + `closeAfterLogout()`（`hook/useCloseApp.ts`：钉钉 `dingding.biz.navigation.close`、其余端 `redirectTo` 登录页）。`useCloseApp` 本体保留（报工内嵌页拿 `CLOSE_APP` 指令那处 `moldLink` 还在用）。
