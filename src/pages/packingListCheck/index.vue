@@ -190,13 +190,17 @@
 		return snapshot
 	}
 
-	// 本次扫码是否新增了装箱单外零件（状态 4）或让已有单外零件数量增加：装箱单外零件不允许添加
-	const introducedOutside = (before : AnomalySnapshot) => {
-		return rows.value.some(row => {
-			if (row.status != 4) return false
+	// 本次扫码新增的装箱单外零件号（状态 4 且扫码后出现或已扫数量增加）
+	const collectOutsideParts = (before : AnomalySnapshot) => {
+		const list : string[] = []
+		for (const row of rows.value) {
+			if (row.status != 4) continue
 			const prev = before[row.partNo]
-			return !prev || Number(row.scannedQuantity) > prev.scanned
-		})
+			if (!prev || Number(row.scannedQuantity) > prev.scanned) {
+				list.push(row.partNo)
+			}
+		}
+		return list
 	}
 
 	// 找出本次扫码新引入或继续增加的超装（状态 3）
@@ -258,9 +262,10 @@
 				return
 			}
 			// 装箱单外的零件直接拒绝，不进入确认流程
-			if (introducedOutside(before)) {
+			const outsideParts = collectOutsideParts(before)
+			if (outsideParts.length) {
 				restorePreview(beforeState)
-				setCustomModal({ visiable: true, content: "装箱单外的零件不允许添加" })
+				setCustomModal({ visiable: true, content: `装箱单外的零件不允许添加: ${outsideParts.join("、")}` })
 				return
 			}
 			// 当前装箱单自己已校验过的码仍可使用，提示一下；其他装箱单校验过的码由后端拦截弹窗
@@ -432,7 +437,7 @@
 		if (item.codeType == 1) return `托码 · ${item.boxCount} 箱`
 		const segments = item.code.split(",")
 		const qty = segments.length > 1 ? segments[1] : ""
-		const owner = item.palletCode ? `所属 ${item.palletCode}` : "独立箱码"
+		const owner = item.palletCode ? `所属 ${item.palletCode}` : "未关联托码"
 		return qty ? `数量 ${qty} · ${owner}` : owner
 	}
 </script>
@@ -465,7 +470,7 @@
 					<text class="step-no">2</text>
 					<view class="step-main">
 						<text class="step-title">扫托码 / 箱码</text>
-						<text class="step-desc">扫多少算多少，重复的码和已扫托下的箱码会被拦下</text>
+						<text class="step-desc">扫托码或已关联托码的箱码，重复的码和已扫托下的箱码会被拦下</text>
 					</view>
 				</view>
 				<view class="step-item">
@@ -484,6 +489,7 @@
 				<view class="rule-item">只比对每种零件的总数量，不区分在哪一托、哪一箱</view>
 				<view class="rule-item">同一托码 / 箱码不能重复扫描</view>
 				<view class="rule-item">扫过托码后，不能再扫该托下的箱码；先扫箱码再扫托码可以</view>
+				<view class="rule-item">箱码必须已关联托码，未关联托码的散箱码不允许校验</view>
 				<view class="rule-item">扫到装箱单外的零件不允许添加；超出应装数量会先弹窗确认</view>
 				<view class="rule-item">存在差异项（缺件 / 多件 / 装箱单外）不允许提交校验</view>
 			</view>
@@ -510,7 +516,7 @@
 					<up-input-scan ref="codeScanRef" key="codeScan" v-model="codeInput" @scanSuccess="onScan"
 						placeholder="扫描托码或箱码" clearable focus></up-input-scan>
 				</view>
-				<view class="scan-tip">扫过托码后不能再扫该托的箱码；装箱单外的零件不允许添加，超量会先提示确认</view>
+				<view class="scan-tip">扫过托码后不能再扫该托的箱码；仅支持已关联托码的箱码，未关联托码的箱码会被拒绝；装箱单外的零件不允许添加，超量会先提示确认</view>
 			</view>
 
 			<!-- 汇总 -->
