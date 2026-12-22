@@ -741,6 +741,7 @@ const checkOneCodeAndPrint = async (item: Obj) => {
     return false
   }
   item.checking = true
+  uni.showLoading({ mask: true, title: "条码校验中" })
   try {
     const r = await traceCheckOneApi({
       lineDetailId: form.value.lineDetailId,
@@ -780,6 +781,7 @@ const checkOneCodeAndPrint = async (item: Obj) => {
     return true
   } finally {
     item.checking = false
+    uni.hideLoading()
   }
 }
 
