@@ -16,6 +16,9 @@
 	import {
 		nowFormat
 	} from "@/store/common"
+	import {
+		setToken
+	} from "@/store/auth"
 	// 工具
 	import {
 		useThrottle,
@@ -30,7 +33,18 @@
 		getWorkPlanList
 	} from "@/api/workPlan"
 
-	onMounted(() => {
+	// 被 web 端「追溯管理 → 计划报工」用 iframe 内嵌时（地址带 embed=1）：不显示自带导航栏；
+	// 内嵌时页面可能比 App.vue 的 initWeb 先挂载，先把地址上的 token 落本地，避免首个列表请求没带 token
+	const isEmbed = typeof location !== "undefined" &&
+		new URLSearchParams(location.search).get("embed") === "1"
+
+	onMounted(async () => {
+		if (isEmbed) {
+			const embedToken = new URLSearchParams(location.search).get("token")
+			if (embedToken && uni.getStorageSync("token") !== embedToken) {
+				await setToken(embedToken)
+			}
+		}
 		searchList();
 	})
 
@@ -42,7 +56,14 @@
 		searchList,
 		reSetPage
 	} = useTable(getWorkPlanList, {
-		orderField: "plan_date"
+		orderField: "plan_date",
+		finishStatus: ""
+	})
+
+	// 是否完工多选(1已完工 0未完工), 不选或全选都不过滤
+	const finishStatusSelected = ref < string[] > ([])
+	watch(finishStatusSelected, (val) => {
+		searchParam.value.finishStatus = (val || []).join(",")
 	})
 
 	const scanSuccess = useThrottle((res: string) => {
@@ -100,7 +121,7 @@
 
 <template>
 	<view class="common-page-container">
-		<CustomNavBar :title="routes.LdWorkPlan.style.navigationBarTitleText"></CustomNavBar>
+		<CustomNavBar v-if="!isEmbed" :title="routes.LdWorkPlan.style.navigationBarTitleText"></CustomNavBar>
 
 		<up-form class="common-form" labelPosition="left">
 			<up-form-item class="common-form-item" label="计划日期:" borderBottom labelWidth="80" style="padding: 0">
@@ -123,6 +144,13 @@
 				<up-input placeholder="请输入计划单号" clearable class="input-item" v-model="searchParam.planCode">
 				</up-input>
 			</up-form-item>
+
+			<up-form-item class="common-form-item" label="是否完工:" borderBottom labelWidth="90" style="padding: 0">
+				<u-checkbox-group v-model="finishStatusSelected" placement="row" class="finish-checkbox-group">
+					<u-checkbox class="finish-checkbox" name="1" label="已完工"></u-checkbox>
+					<u-checkbox class="finish-checkbox" name="0" label="未完工"></u-checkbox>
+				</u-checkbox-group>
+			</up-form-item>
 		</up-form>
 
 		<up-button type="primary" text="查询" class="bottom-button" @click="searchList" shape="circle"></up-button>
@@ -140,6 +168,7 @@
 					<uni-th class="nowrap" align="left" width="100rpx">产品名称</uni-th>
 					<uni-th class="nowrap" align="left" width="100rpx">规格型号</uni-th>
 					<uni-th class="nowrap" align="left" width="100rpx">计划数量</uni-th>
+					<uni-th class="nowrap" align="left" width="100rpx">实际数量</uni-th>
 					<uni-th class="nowrap table-fixed-right" align="left" width="100rpx">操作</uni-th>
 				</uni-tr>
 				<!-- 表格数据行 -->
@@ -153,6 +182,7 @@
 					<uni-td class="nowrap">{{ item.productName }}</uni-td>
 					<uni-td class="nowrap">{{ item.productModel }}</uni-td>
 					<uni-td class="nowrap">{{ item.planNum }}</uni-td>
+					<uni-td class="nowrap">{{ item.realNum == null ? 0 : item.realNum }}</uni-td>
 					<uni-td class="nowrap primary table-fixed-right">开工</uni-td>
 				</uni-tr>
 			</uni-table>
@@ -173,5 +203,13 @@
 
 	.common-table {
 		margin-top: 10px;
+	}
+
+	.finish-checkbox-group {
+		padding-left: 10px;
+	}
+
+	.finish-checkbox {
+		margin-right: 20px;
 	}
 </style>

@@ -9,7 +9,7 @@
     </up-form-item>
 
     <up-form-item class="common-form-item" label="产品编码:" borderBottom labelWidth="80" style="padding: 0">
-      <TraceProductPicker v-if="isTrace" v-model:selected="productSelected" @select="productSelect"></TraceProductPicker>
+      <TraceProductPicker v-if="isTrace" :lineDetailId="form.lineDetailId" v-model:selected="productSelected" @select="productSelect"></TraceProductPicker>
       <up-input v-else v-model="form.productCode" placeholder="计划单号自动带出" clearable class="input-item" readonly border="none"></up-input>
     </up-form-item>
 
@@ -146,6 +146,13 @@
     <up-form-item class="common-form-item" label="设备名称:" borderBottom labelWidth="80" style="padding: 0" v-if="equipments && equipments.length > 0">
       <up-input v-model="form.equipmentName" placeholder="自动带出" readonly class="input-item" border="none"></up-input>
     </up-form-item>
+    <!-- 设备数据入口: 选了设备才出现; 选中设备即开始每 3 秒轮询后端数采缓存快照, 点开弹窗 JSON 格式化展示当前数据 -->
+    <up-form-item class="common-form-item" label="设备数据:" borderBottom labelWidth="80" style="padding: 0" v-if="form.equipmentCode">
+      <view class="realtime-entry" @click="openRealtime">
+        <text class="realtime-entry-link" :style="{ color: globalColor.primary }">查看设备数据</text>
+        <text class="realtime-countdown">{{ realtimeCountdown }}s 后刷新</text>
+      </view>
+    </up-form-item>
     <!-- <up-form-item class="common-form-item" label="设备数据:" borderBottom labelWidth="80" style="padding: 0" v-if="equipments && equipments.length > 0">
       <up-textarea v-model="form.equipmentContent" placeholder="自动带出" class="input-item" disabled></up-textarea>
     </up-form-item>
@@ -218,6 +225,21 @@
       <view class="equipment-detail-content">{{ formatEquipmentContent(equipmentDetail.content) }}</view>
     </view>
   </up-popup>
+
+  <!-- 当前选中设备的实时数据: 数据源为后端数采缓存快照 /dataCollect/deviceRealtime, 与 web 数采总览同一份 -->
+  <up-popup :show="realtimeVisible" mode="center" @close="closeRealtime" :round="10">
+    <view class="equipment-detail-popup">
+      <view class="equipment-detail-title">设备数据</view>
+      <view v-if="form.equipmentName || form.equipmentCode" class="equipment-detail-name">
+        {{ form.equipmentName || form.equipmentCode }}<text v-if="form.equipmentName && form.equipmentCode">({{ form.equipmentCode }})</text>
+      </view>
+      <view class="realtime-meta">最后上报：{{ realtimeData.lastSeenTime || "-" }} · 下次刷新：{{ realtimeCountdown }}s</view>
+      <view v-if="!realtimeLoaded" class="equipment-detail-content">加载中...</view>
+      <view v-else-if="realtimeError" class="equipment-detail-content">设备数据获取失败，稍后自动重试</view>
+      <view v-else-if="realtimeData.hasData" class="equipment-detail-content">{{ realtimeJson }}</view>
+      <view v-else class="equipment-detail-content">{{ realtimeEmptyText }}</view>
+    </view>
+  </up-popup>
 </template>
 
 <script lang="ts" setup>
@@ -235,7 +257,7 @@ import { Platform } from "@/util/env"
 import { genFilePath } from "@/util/common"
 import { useThrottle, useDebounce, useRmRepeat } from "@ultra-man/noa"
 import mqtt from "mqtt/dist/mqtt.js"
-import { getEquipmentByLineDetailId, getCheckItemListApi, getTraceFilesListApi, productJobSubmit, codeCheckInfoApi, traceCheckOneApi, getTraceLineDetail, getTraceRealNum, getPrinterList, backendLinePrint } from "@/api/trace"
+import { getEquipmentByLineDetailId, getCheckItemListApi, getTraceFilesListApi, productJobSubmit, codeCheckInfoApi, traceCheckOneApi, getTraceLineDetail, getTraceRealNum, getPrinterList, backendLinePrint, getDeviceRealtime } from "@/api/trace"
 import { getWorkPlan } from "@/api/workPlan"
 import { getProductByCode } from "@/api/product"
 import { P, PK, ResultMap } from "./enum"
@@ -340,6 +362,21 @@ const prevProcessList = computed<Objs>(() => {
 // 前工序表格里「设备数据」的查看详情弹窗
 const equipmentDetailVisible = ref(false)
 const equipmentDetail = ref<Obj>({ name: "", content: "" })
+// 当前选中设备的实时数据(后端数采缓存最新快照): 选中设备即开始每 3 秒轮询,
+// 关闭弹窗不影响轮询; 切设备/清空设备/卸载才停止
+const realtimeVisible = ref(false)
+const realtimeData = ref<Obj>({})
+const realtimeLoaded = ref(false)
+const realtimeError = ref(false)
+const REALTIME_POLL_MS = 3000
+// 距下一次轮询的剩余秒数(入口与弹窗都展示倒计时)
+const realtimeCountdown = ref(Math.ceil(REALTIME_POLL_MS / 1000))
+let realtimeTimer: ReturnType<typeof setInterval> | null = null
+let realtimeCountdownTimer: ReturnType<typeof setInterval> | null = null
+let realtimeNextPollAt = 0
+const realtimeUnmounted = ref(false)
+const realtimeJson = computed(() => JSON.stringify(realtimeData.value.snapshot == null ? null : realtimeData.value.snapshot, null, 2))
+const realtimeEmptyText = computed(() => realtimeData.value.lastSeenTime ? "数据已过期清理" : "该设备从未上报过数据")
 const openEquipmentDetail = (item: Obj) => {
   const name = item.equipmentName && item.equipmentCode
     ? `${item.equipmentName}(${item.equipmentCode})`
@@ -422,6 +459,9 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  // 退出页面: 清掉定时器与当前设备的实时数据状态, 在途响应回来也不再写入
+  realtimeUnmounted.value = true
+  resetRealtime()
   if (mqttClient) {
     mqttClient.end()
     mqttClient = null
@@ -635,6 +675,11 @@ const getEquipment = async () => {
     const equipment = JSON.parse(uni.getStorageSync("traceEquipment") || "{}")
     form.value.equipmentCode = equipment.equipmentCode
     form.value.equipmentName = equipment.equipmentName
+    // 缓存里已有设备: 进页面就算选了设备, 同样开始轮询
+    if (form.value.equipmentCode) {
+      startRealtimePoll()
+      await fetchRealtimeData()
+    }
   }
 }
 
@@ -649,6 +694,7 @@ const equipmentCodeChange = useDebounce((res: string) => {
 })
 
 const equipmentSelect = useThrottle(async (res: { value: Objs }) => {
+  resetRealtime()
   form.value.equipmentContent = ""
   form.value.result = "1"
   let code = res.value[0].equipmentCode
@@ -664,6 +710,9 @@ const equipmentSelect = useThrottle(async (res: { value: Objs }) => {
           equipmentName: form.value.equipmentName,
         }),
       )
+      // 选中设备即开始轮询实时数据(不等打开弹窗), 先立即取一次再按间隔刷新
+      startRealtimePoll()
+      await fetchRealtimeData()
       return
     }
   }
@@ -962,6 +1011,86 @@ const formatEquipmentContent = (text: string) => {
   return text
 }
 
+// 设备实时数据: 取后端数采缓存里该设备的最新一次上报快照(与 web 数采总览同一接口)
+// 有快照时同步写进 form.equipmentContent, 报工提交时随 ld_trace.equipment_content 落库
+const fetchRealtimeData = async () => {
+  const code = form.value.equipmentCode
+  if (!code) return
+  try {
+    const r = await getDeviceRealtime({ equipmentCode: code })
+    // 请求期间切换/清空设备或已离开页面: 返回结果丢弃, 避免把旧设备数据写进当前表单
+    if (realtimeUnmounted.value || form.value.equipmentCode != code) return
+    const data = r.data || {}
+    realtimeData.value = data
+    realtimeError.value = false
+    if (data.hasData && data.snapshot != null) {
+      form.value.equipmentContent = JSON.stringify(data.snapshot)
+    }
+  } catch (e) {
+    console.error(e)
+    // 后台轮询失败不停止, 下一轮自动重试; 请求带 silent 不会每 3 秒弹全局提示
+    if (!realtimeUnmounted.value && form.value.equipmentCode == code) realtimeError.value = true
+  } finally {
+    if (!realtimeUnmounted.value && form.value.equipmentCode == code) realtimeLoaded.value = true
+  }
+}
+
+function stopRealtimePoll() {
+  if (realtimeTimer) {
+    clearInterval(realtimeTimer)
+    realtimeTimer = null
+  }
+  if (realtimeCountdownTimer) {
+    clearInterval(realtimeCountdownTimer)
+    realtimeCountdownTimer = null
+  }
+  realtimeNextPollAt = 0
+  realtimeCountdown.value = Math.ceil(REALTIME_POLL_MS / 1000)
+}
+
+const resetRealtimeCountdown = () => {
+  realtimeNextPollAt = Date.now() + REALTIME_POLL_MS
+  realtimeCountdown.value = Math.ceil(REALTIME_POLL_MS / 1000)
+}
+
+const startRealtimePoll = () => {
+  stopRealtimePoll()
+  resetRealtimeCountdown()
+  realtimeTimer = setInterval(async () => {
+    resetRealtimeCountdown()
+    await fetchRealtimeData()
+  }, REALTIME_POLL_MS)
+  // 200ms 刷新一次展示, 保证 3→2→1 的切换及时且不闪
+  realtimeCountdownTimer = setInterval(() => {
+    if (!realtimeNextPollAt) return
+    realtimeCountdown.value = Math.max(0, Math.ceil((realtimeNextPollAt - Date.now()) / 1000))
+  }, 200)
+}
+
+const openRealtime = async () => {
+  if (!form.value.equipmentCode) return
+  realtimeVisible.value = true
+  // 正常选中设备时已在轮询; 兜底(定时器丢了)时补起轮询并立即取一次
+  if (!realtimeTimer) {
+    startRealtimePoll()
+    await fetchRealtimeData()
+  }
+}
+
+// 关闭弹窗只是收起展示, 轮询继续(只要设备还选着)
+const closeRealtime = () => {
+  realtimeVisible.value = false
+}
+
+// 切换/清空设备时收起实时数据弹窗、停轮询并丢掉上一台设备的状态
+const resetRealtime = () => {
+  stopRealtimePoll()
+  realtimeVisible.value = false
+  realtimeData.value = {}
+  realtimeLoaded.value = false
+  realtimeError.value = false
+}
+
 const clearFailedBarcodes = () => {
   const types = (codeCheckInfo.value && codeCheckInfo.value.failBarcodeTypes) || []
   let first: Obj | null = null
@@ -1067,6 +1196,8 @@ const submit = useThrottle(async () => {
   printUnprintedTiming1()
   uni.showLoading({ mask: true, title: "提交中" })
   try {
+    // 报了设备就在提交前取一次最新快照写进 equipmentContent, 随报工记录落库(取不到不阻断提交)
+    if (form.value.equipmentCode) await fetchRealtimeData()
     const params: Obj = Object.assign({}, form.value)
     params.fileUrl = params.images.map((item: Obj) => item.url).join(",")
     params.fileName = params.images.map((item: Obj) => item.name).join(",")
@@ -1300,6 +1431,25 @@ const submit = useThrottle(async () => {
 .param-link {
   text-decoration: underline;
   font-weight: bold;
+}
+.realtime-entry {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.realtime-entry-link {
+  font-weight: bold;
+  text-decoration: underline;
+}
+.realtime-countdown {
+  margin-left: 12rpx;
+  font-size: 24rpx;
+  color: #909399;
+}
+.realtime-meta {
+  font-size: 24rpx;
+  color: #909399;
+  margin-bottom: 10rpx;
 }
 .equipment-detail-popup {
   width: 85vw;

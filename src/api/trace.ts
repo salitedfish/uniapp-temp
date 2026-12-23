@@ -76,6 +76,17 @@ export const getEquipmentByLineDetailId = async (data : Obj) => {
 	})
 }
 
+// 设备实时数据: 该设备在数采运行缓存里的最新一次上报快照
+// 返回 {equipmentCode, lastSeenTime, hasData, snapshot}; hasData=false 时的文案由前端区分
+// silent: 轮询请求失败由页面自己展示状态, 不弹全局错误弹窗
+export const getDeviceRealtime = async (data : { equipmentCode : string }) => {
+	return await uRequest.post<Return<Obj>>({
+		url: "dataCollect/deviceRealtime",
+		data,
+		silent: true,
+	})
+}
+
 // 获取失效模式
 export const getFailureModList = async (data : Paging & Obj) => {
 	return await uRequest.post<Return<ReturnList<Obj>>>({

@@ -24,7 +24,8 @@
 
 	const detail = reactive({
 		visible: false,
-		content: ""
+		content: "",
+		isJson: false
 	})
 
 	// 生成分页所需的数据和方法
@@ -50,18 +51,34 @@
 		searchList()
 	}
 
-	const showDetail = (content: string) => {
+	// 设备数据是 JSON 对象/数组时按 2 空格缩进格式化展示; 普通文本原样返回
+	const formatJsonText = (content: string) => {
+		try {
+			const parsed = JSON.parse(content)
+			if (parsed != null && typeof parsed == "object") {
+				return JSON.stringify(parsed, null, 2)
+			}
+		} catch (e) {
+			// 非 JSON 按原文展示
+		}
+		return ""
+	}
+
+	const showDetail = (content: string, json = false) => {
 		// 老记录可能没有备注/设备数据, 空内容不弹窗, 弹窗里也不再直接 split 空值
 		if (!content) {
 			uni.showToast({ icon: "none", title: "暂无详情" })
 			return
 		}
-		detail.content = content
+		const formatted = json ? formatJsonText(content) : ""
+		detail.isJson = !!formatted
+		detail.content = formatted || content
 		detail.visible = true
 	}
 	const hideDetail = () => {
 		detail.visible = false
 		detail.content = ""
+		detail.isJson = false
 	}
 
 	// 重打印: 记录列表每行带后端按规则过滤好的可打印条码(printItems),
@@ -151,8 +168,7 @@
 			<uni-tr>
 				<uni-th class="nowrap" align="left" width="60rpx">序号</uni-th>
 				<uni-th class="nowrap" align="left" width="100rpx">{{ codeRules[0]?.codeName }}</uni-th>
-				<uni-th class="nowrap" align="left" width="100rpx">{{ codeRules[1]?.codeName }}</uni-th>
-				<uni-th class="nowrap" align="left" width="100rpx"> 条码内容 </uni-th>
+				<uni-th class="nowrap" align="left" width="100rpx">全部条码</uni-th>
 				<uni-th class="nowrap" align="left" width="100rpx" v-if="[P.条码自配].includes(form.procedureCode)">设备编号</uni-th>
 				<uni-th class="nowrap" align="left" width="100rpx" v-if="[P.条码自配].includes(form.procedureCode)">设备数据</uni-th>
 				<uni-th class="nowrap" align="left" width="100rpx" v-if="[P.条码自配].includes(form.procedureCode)">结果</uni-th>
@@ -163,7 +179,6 @@
 			<uni-tr v-for="item,key in resultData?.list" :key="key">
 				<uni-td class="nowrap">{{ key + 1 }}</uni-td>
 				<uni-td class="nowrap">{{ item.barcode1 }}</uni-td>
-				<uni-td class="nowrap">{{ item.barcode2 }}</uni-td>
 				<uni-td class="nowrap">
 					<view style="text-align: left;" class="link" v-if="item.remark" @click="showDetail(item.remark)">
 						查看详情
@@ -173,7 +188,7 @@
 				<uni-td class="nowrap" v-if="[P.条码自配].includes(form.procedureCode)">{{ item.equipmentCode }}</uni-td>
 				<uni-td class="nowrap" v-if="[P.条码自配].includes(form.procedureCode)">
 					<view style="text-align: left;" class="link" v-if="item.equipmentContent"
-						@click="showDetail(item.equipmentContent)">
+						@click="showDetail(item.equipmentContent, true)">
 						查看详情
 					</view>
 					<text v-else>-</text>
@@ -193,8 +208,9 @@
 			:pageSize="searchParam.pageSize" @change="pageSearch"></uni-pagination>
 
 		<up-popup :show="detail.visible" mode="center" @close="hideDetail" :round="10">
-			<view style="padding: 10px 15px; width: 85vw; min-height: 20vh;">
-				<view v-for="item, key in (detail.content || '').split(';')" :key="key">{{ item }}</view>
+			<view style="padding: 10px 15px; width: 85vw; min-height: 20vh; max-height: 65vh; overflow-y: auto;">
+				<text v-if="detail.isJson" class="detail-json">{{ detail.content }}</text>
+				<view v-else v-for="item, key in (detail.content || '').split(';')" :key="key">{{ item }}</view>
 			</view>
 		</up-popup>
 
@@ -225,5 +241,14 @@
 <style scoped lang='less'>
 	.table-box {
 		/* padding-bottom: 40px; */
+	}
+	.detail-json {
+		display: block;
+		white-space: pre-wrap;
+		word-break: break-all;
+		font-family: monospace;
+		font-size: 14px;
+		line-height: 1.5;
+		text-align: left;
 	}
 </style>

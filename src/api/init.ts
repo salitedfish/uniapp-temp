@@ -11,7 +11,7 @@ export const genHeader = () => {
 	}
 }
 
-type RequestOptions = UniApp.RequestOptions & { params ?: Obj }
+type RequestOptions = UniApp.RequestOptions & { params ?: Obj; silent ?: boolean }
 
 // 封装请求
 export class URequest {
@@ -94,34 +94,38 @@ export class URequest {
 							uni.removeStorageSync("userInfo")
 						}
 						// 请求成功，数据不正常
-						if (customModalStore.exist) {
-							setCustomModal({
-								visiable: true,
-								title: "异常",
-								content: (res.data as any).msg,
-							})
-						} else {
-							uni.showModal({
-								title: '异常',
-								content: (res.data as any).msg,
-							});
+						if (!config.silent) {
+							if (customModalStore.exist) {
+								setCustomModal({
+									visiable: true,
+									title: "异常",
+									content: (res.data as any).msg,
+								})
+							} else {
+								uni.showModal({
+									title: '异常',
+									content: (res.data as any).msg,
+								});
+							}
 						}
 						uni.hideLoading()
 						reject(res)
 					}
 				} else {
 					// 请求失败
-					if (customModalStore.exist) {
-						setCustomModal({
-							visiable: true,
-							title: "异常",
-							content: res.data ? (res.data as any).msg || (res.data as any).error : (res as any).errMsg,
-						})
-					} else {
-						uni.showModal({
-							title: '异常',
-							content: res.data ? (res.data as any).msg || (res.data as any).error : (res as any).errMsg,
-						});
+					if (!config.silent) {
+						if (customModalStore.exist) {
+							setCustomModal({
+								visiable: true,
+								title: "异常",
+								content: res.data ? (res.data as any).msg || (res.data as any).error : (res as any).errMsg,
+							})
+						} else {
+							uni.showModal({
+								title: '异常',
+								content: res.data ? (res.data as any).msg || (res.data as any).error : (res as any).errMsg,
+							});
+						}
 					}
 					uni.hideLoading()
 					reject(res)
@@ -129,17 +133,19 @@ export class URequest {
 			}
 			config.fail = (err) => {
 				console.log("请求返回err：", err)
-				if (customModalStore.exist) {
-					setCustomModal({
-						visiable: true,
-						title: "异常",
-						content: err.errMsg,
-					})
-				} else {
-					uni.showModal({
-						title: '异常',
-						content: err.errMsg,
-					});
+				if (!config.silent) {
+					if (customModalStore.exist) {
+						setCustomModal({
+							visiable: true,
+							title: "异常",
+							content: err.errMsg,
+						})
+					} else {
+						uni.showModal({
+							title: '异常',
+							content: err.errMsg,
+						});
+					}
 				}
 				uni.hideLoading()
 				reject(err)

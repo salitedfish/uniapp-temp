@@ -9,7 +9,9 @@
 	const props = defineProps<
 		{
 			multiple ?: boolean,
-			selected ?: Obj[]
+			selected ?: Obj[],
+			// 传了则只列该工序(产线明细)关联的产品; 不传按原逻辑列全部启用产品
+			lineDetailId ?: string | number
 		}>()
 	const emit = defineEmits<{
 		(event : "select", result : Obj[]) : void;
@@ -40,7 +42,12 @@
 	const open = () => {
 		showPopup.value = true
 		nextTick(() => {
-			searchList()
+			if (props.lineDetailId) {
+				reSetPage()
+				searchList({ lineDetailId: props.lineDetailId })
+			} else {
+				searchList()
+			}
 		})
 	}
 	// 关闭弹窗
