@@ -437,7 +437,7 @@
 		if (item.codeType == 1) return `托码 · ${item.boxCount} 箱`
 		const segments = item.code.split(",")
 		const qty = segments.length > 1 ? segments[1] : ""
-		const owner = item.palletCode ? `所属 ${item.palletCode}` : "未关联托码"
+		const owner = item.palletCode ? `所属 ${item.palletCode}` : "单箱成托"
 		return qty ? `数量 ${qty} · ${owner}` : owner
 	}
 </script>
@@ -470,7 +470,7 @@
 					<text class="step-no">2</text>
 					<view class="step-main">
 						<text class="step-title">扫托码 / 箱码</text>
-						<text class="step-desc">扫托码或已关联托码的箱码，重复的码和已扫托下的箱码会被拦下</text>
+						<text class="step-desc">扫托码或箱码（包装形式为单箱成托的箱码可直接扫），重复的码和已扫托下的箱码会被拦下</text>
 					</view>
 				</view>
 				<view class="step-item">
@@ -489,7 +489,7 @@
 				<view class="rule-item">只比对每种零件的总数量，不区分在哪一托、哪一箱</view>
 				<view class="rule-item">同一托码 / 箱码不能重复扫描</view>
 				<view class="rule-item">扫过托码后，不能再扫该托下的箱码；先扫箱码再扫托码可以</view>
-				<view class="rule-item">箱码必须已关联托码，未关联托码的散箱码不允许校验</view>
+				<view class="rule-item">包装形式为「单箱成托」的箱码可不关联托码直接扫；其他箱码仍需关联托码</view>
 				<view class="rule-item">扫到装箱单外的零件不允许添加；超出应装数量会先弹窗确认</view>
 				<view class="rule-item">存在差异项（缺件 / 多件 / 装箱单外）不允许提交校验</view>
 			</view>
@@ -516,7 +516,7 @@
 					<up-input-scan ref="codeScanRef" key="codeScan" v-model="codeInput" @scanSuccess="onScan"
 						placeholder="扫描托码或箱码" clearable focus></up-input-scan>
 				</view>
-				<view class="scan-tip">扫过托码后不能再扫该托的箱码；仅支持已关联托码的箱码，未关联托码的箱码会被拒绝；装箱单外的零件不允许添加，超量会先提示确认</view>
+				<view class="scan-tip">扫过托码后不能再扫该托的箱码；包装形式为单箱成托的箱码可直接扫，其他箱码需已关联托码；装箱单外的零件不允许添加，超量会先提示确认</view>
 			</view>
 
 			<!-- 汇总 -->
