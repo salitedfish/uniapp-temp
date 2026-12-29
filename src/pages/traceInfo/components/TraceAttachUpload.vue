@@ -75,7 +75,7 @@
 
 	const statusText = (item : UploadMedia) => {
 		if (item.status == "uploading") return "上传中…"
-		if (item.status == "fail") return "上传失败，点击重试"
+		if (item.status == "fail") return item.message || "上传失败，点击重试"
 		return hintOf(kindOfItem(item))
 	}
 
@@ -155,7 +155,14 @@
 			item.status = "uploading"
 			item.message = "上传中"
 			const res = await uploadFilePromise(localPath, genDiskName())
-			const data = res ? JSON.parse(res).data : ""
+			// 失败时展示后端返回的原因(如「不支持上传「.exe」类型的文件，仅允许上传：…」)
+			let parsed : Obj = {}
+			try {
+				parsed = res ? JSON.parse(res) : {}
+			} catch (e) {
+				parsed = {}
+			}
+			const data = parsed.data || ""
 			if (data) {
 				// 只存后端返回的相对路径(不拼 base、不带 token2), 落库与展示分别由 genFilePath / genFileUrl 负责
 				item.url = data
@@ -164,7 +171,7 @@
 			} else {
 				item.url = localPath
 				item.status = "fail"
-				item.message = "上传失败，点击重试"
+				item.message = parsed.msg || "上传失败，点击重试"
 			}
 		} catch (e) {
 			console.error(e)
