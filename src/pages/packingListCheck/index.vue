@@ -88,12 +88,20 @@
 		return pass.value ? "校验通过" : "存在差异"
 	})
 
-	// 应用一次预览结果
+	// 载入装箱单 / 扫码 / 删除共用一把串行队列：上一个预览请求结束前不发下一个。
+	// 预览请求并发返回时，旧响应和旧快照会把 scanCodes 与展示列表搅得互相错位（曾出现已拒的幽灵码删码后冒出来）
+	let opChain : Promise<void> = Promise.resolve()
+	const serial = (task : () => Promise<void>) : Promise<void> => {
+		const next = opChain.then(() => task())
+		opChain = next.then(() => undefined, () => undefined)
+		return next
+	}
+
+	// 应用一次预览结果；scanCodes 是扫码序列的唯一真源，这里只写展示数据，不再用响应反写 scanCodes
 	const applyPreview = (data : PackingListCheckPreview) => {
 		record.value = data.record
 		rows.value = data.list || []
 		codes.value = data.codes || []
-		scanCodes.value = codes.value.map(item => item.code)
 		palletCount.value = data.palletCount || 0
 		boxCount.value = data.boxCount || 0
 		diffCount.value = data.diffCount || 0
@@ -101,13 +109,18 @@
 		alreadyCheckedCodes.value = data.alreadyCheckedCodes || []
 	}
 
-	// 扫装箱单 TO # 码：带出单据并初始化对比
-	const loadPackingList = async (code : string) => {
+	// 扫装箱单 TO # 码：带出单据并初始化对比（走串行队列）
+	const loadPackingList = (code : string) => {
 		const toNo = (code || "").trim()
-		if (!toNo) return
+		if (!toNo) return Promise.resolve()
+		return serial(() => doLoadPackingList(toNo))
+	}
+
+	const doLoadPackingList = async (toNo : string) => {
 		try {
 			const res = await previewPackingListCheckApi({ toNo, codes: [] })
 			applyPreview(res.data)
+			scanCodes.value = []
 			diffOnly.value = false
 			codesOpen.value = true
 			toNoInput.value = ""
@@ -243,7 +256,42 @@
 		})
 	}
 
-	// 扫托码/箱码
+	// 单次扫码（串行队列里执行）
+	const scanOne = async (value : string) => {
+		if (!record.value) return
+		const beforeState = snapshotPreview()
+		const before = snapshotAnomalies()
+		const addedIndex = scanCodes.value.length
+		scanCodes.value.push(value)
+		const ok = await refreshPreview()
+		if (!ok) {
+			// 失败只撤回本次加进去的那个码；展示数据没动过，不用整包恢复快照
+			scanCodes.value.splice(addedIndex, 1)
+			return
+		}
+		// 装箱单外的零件直接拒绝，不进入确认流程
+		const outsideParts = collectOutsideParts(before)
+		if (outsideParts.length) {
+			restorePreview(beforeState)
+			setCustomModal({ visiable: true, content: `装箱单外的零件不允许添加: ${outsideParts.join("、")}` })
+			return
+		}
+		// 当前装箱单自己已校验过的码仍可使用，提示一下；其他装箱单校验过的码由后端拦截弹窗
+		if (alreadyCheckedCodes.value.includes(value)) {
+			uni.showToast({
+				icon: "none",
+				title: `该码已由当前装箱单 ${record.value ? record.value.toNo : ""} 校验，可继续使用`
+			})
+		}
+		const anomalies = collectOverAnomalies(before)
+		if (!anomalies.length) return
+		const confirmed = await confirmAdd(anomalies)
+		if (!confirmed) {
+			restorePreview(beforeState)
+		}
+	}
+
+	// 扫托码/箱码（进串行队列：上一个预览处理完才处理这一个）
 	const onScan = async (code : string) => {
 		const value = (code || "").trim()
 		codeInput.value = ""
@@ -253,45 +301,23 @@
 				await loadPackingList(value)
 				return
 			}
-			const beforeState = snapshotPreview()
-			const before = snapshotAnomalies()
-			scanCodes.value.push(value)
-			const ok = await refreshPreview()
-			if (!ok) {
-				restorePreview(beforeState)
-				return
-			}
-			// 装箱单外的零件直接拒绝，不进入确认流程
-			const outsideParts = collectOutsideParts(before)
-			if (outsideParts.length) {
-				restorePreview(beforeState)
-				setCustomModal({ visiable: true, content: `装箱单外的零件不允许添加: ${outsideParts.join("、")}` })
-				return
-			}
-			// 当前装箱单自己已校验过的码仍可使用，提示一下；其他装箱单校验过的码由后端拦截弹窗
-			if (alreadyCheckedCodes.value.includes(value)) {
-				uni.showToast({
-					icon: "none",
-					title: `该码已由当前装箱单 ${record.value ? record.value.toNo : ""} 校验，可继续使用`
-				})
-			}
-			const anomalies = collectOverAnomalies(before)
-			if (!anomalies.length) return
-			const confirmed = await confirmAdd(anomalies)
-			if (!confirmed) {
-				restorePreview(beforeState)
-			}
+			await serial(() => scanOne(value))
 		} finally {
 			// 扫完（含确认/回滚/提示弹窗）焦点定回扫码框，便于连续扫码
 			codeScanRef.value?.focus()
 		}
 	}
 
-	// 删除某个已扫码（提交前）
-	const removeCode = async (index : number) => {
-		scanCodes.value.splice(index, 1)
-		await refreshPreview()
-	}
+	// 删除某个已扫码（提交前）：按码值在唯一真源 scanCodes 里删，失败放回原位
+	const removeCode = (code : string) => serial(async () => {
+		const index = scanCodes.value.indexOf(code)
+		if (index < 0) return
+		const [removed] = scanCodes.value.splice(index, 1)
+		const ok = await refreshPreview()
+		if (!ok) {
+			scanCodes.value.splice(index, 0, removed)
+		}
+	})
 
 	// 二次确认
 	const confirmAction = (title : string, content : string, confirmText : string) => {
@@ -596,7 +622,7 @@
 							<text class="code-sub">{{ codeSub(item) }}</text>
 						</view>
 						<!-- 删除必须是原生节点承接点击：up-icon 的 click 事件只回传 index，带 .stop 会在 stopPropagation 上抛错 -->
-						<view class="code-del" @click.stop="removeCode(index)">
+						<view class="code-del" @click.stop="removeCode(item.code)">
 							<up-icon name="trash" color="#f56c6c" size="18"></up-icon>
 						</view>
 					</view>
